@@ -259,6 +259,37 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await panel(`press(cards()[0],"Apply")`); await sleep(600);
     check("Apply works from the reading view", (await run(`return app.workspace.getLeavesOfType("markdown")[0].view.editor.getValue()`)).includes("The AI usually follows it."));
 
+    // Apply all, a click on a card, a question to copy, and an idea written as changes
+    await run(`const v=app.workspace.getLeavesOfType("markdown")[0].view; await v.setState({...v.getState(),mode:"source"},{history:false}); v.editor.setValue(${JSON.stringify(DRAFT)}); v.editor.setCursor(0,0)`);
+    await review({ summary: "", suggestions: [
+      { original: "In order to be able to understand it well, it is important that you should know that the AI usually follow it.", proposed: "The AI usually follows it.", why: "Shorter." },
+      { original: "The system enforce it no matter what the AI decide.", proposed: "The system enforces it, 99 times.", why: "Grammar." },
+      { original: "", proposed: "Know which one you wrote.", why: "Ending." }], ideas: [{ text: "Put the guardrail first.", why: "Lead with the lock." }], questions: ["When did you mix them up?"] });
+    await start();
+    await sleep(300); await shot("review-all");
+    const EDITOR = `const e=app.workspace.getLeavesOfType("markdown")[0].view.editor;`;
+    check("Apply all shows how many changes it takes", (await panel(`return el.querySelector(".draft-review-all").textContent`)) === "Apply all (3)");
+    await panel(`cards()[1].querySelector(".draft-review-why").click()`); await sleep(200);
+    check("a click on a card selects its passage in the note", (await run(`${EDITOR} return e.getSelection()`)) === "The system enforce it no matter what the AI decide." && (await run(`return !!document.activeElement.closest(".cm-editor")`)));
+    await panel(`cards()[2].querySelector(".draft-review-why").click()`); await sleep(200);
+    check("a click on a new paragraph puts the cursor where it goes", (await run(`${EDITOR} return e.posToOffset(e.getCursor())`)) === DRAFT.trimEnd().length);
+    check("the note is unchanged by the clicks", (await run(TEXT)) === DRAFT);
+    await panel(`navigator.clipboard.writeText=async(t)=>{window.copied=t}; el.querySelector('[aria-label="Copy the question"]').click()`); await sleep(200);
+    check("a question can be selected and copied", (await panel(`const q=el.querySelector(".draft-review-question .draft-review-text"); return q.closest("label")===null && getComputedStyle(q).userSelect==="text" && window.copied`)) === "When did you mix them up?");
+    await panel(`el.querySelector(".draft-review-all").click()`); await sleep(800);
+    const all = DRAFT.replace(/In order .* follow it\./, "The AI usually follows it.").trimEnd() + "\n\nKnow which one you wrote.\n";
+    check("Apply all applies all but the change with a new number", (await run(TEXT)) === all, JSON.stringify(await run(TEXT)));
+    check("it says what is left", /Applied 2\. 1 left for you to check/.test(await panel(`return el.textContent`)) && (await panel(`return !!cards()[1].querySelector("button.mod-cta")`)) && !(await panel(`return el.querySelector(".draft-review-all").isShown()`)));
+    await undo();
+    check("Ctrl+Z takes back one of them", (await run(TEXT)) === DRAFT.replace(/In order .* follow it\./, "The AI usually follows it."));
+    await review({ summary: "", suggestions: [{ original: "A guardrail is a lock.", proposed: "A guardrail is a lock, and it comes first.", why: "Leads." }], ideas: [], questions: [] });
+    await panel(`press(cards()[3],"Apply")`); await sleep(300); await done(5000);
+    const forIdea = await run(`return P().reviewer.sent[0]`);
+    check("an idea's Apply asks for its changes", forIdea.includes("Idea: Put the guardrail first.") && forIdea.includes("<TEXT>An instruction is a request. The AI usually follows it."));
+    check("they show as a card, and the note waits for Apply", /Written as 1 change below/.test(await panel(`return cards()[3].textContent`)) && /comes first/.test(await panel(`return cards()[4].textContent`)) && (await run(TEXT)) === DRAFT.replace(/In order .* follow it\./, "The AI usually follows it."));
+    await panel(`press(cards()[4],"Apply")`); await sleep(300);
+    check("the idea's change applies", (await run(TEXT)).includes("A guardrail is a lock, and it comes first."));
+
     // Stop, and a problem
     await run(`P().reviewer.ask=()=>new Promise((r,j)=>{P().reviewer.job={resolve:r,reject:j}})`);
     await panel(`press(el,"Review")`); await sleep(200); await panel(`press(el,"Stop")`); await sleep(200);

@@ -63,7 +63,12 @@
 }
 .draft-review-text.is-old {
   color: var(--text-muted);
+}
+.draft-review-card.is-change {
   cursor: pointer;
+}
+.draft-review-all {
+  width: 100%;
 }
 .draft-review-text.is-old .draft-review-changed {
   background: rgba(var(--color-red-rgb), 0.2);
@@ -75,7 +80,13 @@
   margin: 0 0 var(--size-4-2);
   font-size: var(--font-ui-small);
 }
-.draft-review-questions label {
-  display: block;
-  margin: var(--size-4-2) 0;
+.draft-review-question {
+  display: flex;
+  gap: var(--size-4-1);
+  align-items: flex-start;
+  margin-top: var(--size-4-2);
+}
+.draft-review-question .draft-review-text {
+  flex: 1;
+  cursor: text;
 }

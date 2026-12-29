@@ -217,6 +217,8 @@ function joinReply(reply, before) {
 
 // ---------- Review helpers (pure, tested outside Obsidian) ----------
 
+const lostText = (n) => `${n} suggestion${n === 1 ? "" : "s"} left out: the quoted passage was not found exactly once in your note.`;
+
 const bodyStart = (doc) => (/^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(doc) || [""])[0].length;
 const words = (text) => (text.match(/\S+/g) || []).length;
 
@@ -263,6 +265,13 @@ function difference(a, b) {
 function buildReview({ prompt, ask, title, text, answers }) {
   const given = (answers || []).filter((a) => a.answer.trim()).map((a) => `Q: ${a.question}\nA: ${a.answer.trim()}`).join("\n\n");
   return `<TASK>${prompt}</TASK>\n<ASK>${ask || ""}</ASK>\n<TITLE>${title}</TITLE>\n<TEXT>${text}</TEXT>\n<ANSWERS>${given}</ANSWERS>`;
+}
+
+// The task for a second round that turns one idea into changes that can be applied.
+function ideaPrompt(idea) {
+  return `Turn this one idea into exact edits of TEXT, and change nothing else.
+Idea: ${idea.text}${idea.why ? `\nWhy: ${idea.why}` : ""}
+Put every edit in suggestions. Quote each original word for word from TEXT, long enough to be found only once. To move a passage, remove it in one suggestion and add it where it belongs in another. If the idea is a title, make it the first heading: replace the current first heading, or put it before the first line. Leave ideas and questions empty. If the idea cannot be done with edits, give no suggestions and say why in summary.`;
 }
 
 // Keeps what can be used and counts what cannot: a passage that is not in the note word for word cannot be applied.
@@ -899,22 +908,36 @@ class ReviewView extends ItemView {
     el.empty();
     el.createDiv({ cls: "draft-review-small", text: `${prompt.name}: ${review.title}${review.selected ? " (selected text)" : ""}` });
     if (result.summary) el.createEl("p", { text: result.summary });
-    if (result.lost) el.createDiv({ cls: "draft-review-small", text: `${result.lost} suggestion${result.lost === 1 ? "" : "s"} left out: the quoted passage was not found exactly once in your note.` });
+    if (result.lost) el.createDiv({ cls: "draft-review-small", text: lostText(result.lost) });
 
+    // Apply all takes every change that is still open, one Ctrl+Z each, except those with a number to check.
+    this.open = [];
+    this.allButton = el.createEl("button", { cls: "mod-cta draft-review-all" });
+    this.allNote = el.createDiv({ cls: "draft-review-small" });
+    this.allButton.addEventListener("click", () => void this.applyAll());
     for (const item of result.suggestions) this.card(el, item, review, source);
+    this.refresh();
     for (const idea of result.ideas) {
       const card = el.createDiv({ cls: "draft-review-card" });
       card.createDiv({ cls: "draft-review-text", text: idea.text });
       if (idea.why) card.createDiv({ cls: "draft-review-small", text: idea.why });
       this.warnNumbers(card, idea.text, source);
-      this.copyButton(card.createDiv({ cls: "draft-review-buttons" }), idea.text);
+      const buttons = card.createDiv({ cls: "draft-review-buttons" });
+      const write = buttons.createEl("button", { cls: "mod-cta", text: "Apply" });
+      write.setAttr("aria-label", "Write the changes for this idea, to apply one by one");
+      write.addEventListener("click", () => void this.writeIdea(idea, card, write, review, source));
+      this.copyButton(buttons, idea.text);
     }
     if (result.questions.length) {
       const card = el.createDiv({ cls: "draft-review-card draft-review-questions" });
       card.createEl("strong", { text: "Only you know this" });
       const fields = result.questions.map((question) => {
-        const label = card.createEl("label", { text: question });
-        return { question, input: label.createEl("textarea", { attr: { rows: 2 } }) };
+        const row = card.createDiv({ cls: "draft-review-question" });
+        row.createDiv({ cls: "draft-review-text", text: question });
+        const copy = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Copy the question" } });
+        setIcon(copy, "copy");
+        copy.addEventListener("click", () => { void navigator.clipboard.writeText(question).then(() => new Notice("Question copied")); });
+        return { question, input: card.createEl("textarea", { attr: { rows: 2, "aria-label": question } }) };
       });
       const go = card.createEl("button", { text: "Use my answers" });
       go.addEventListener("click", () => {
@@ -937,15 +960,13 @@ class ReviewView extends ItemView {
       return block;
     };
     const [before, after] = difference(item.original, item.proposed);
-    if (item.original) {
-      const old = side("Yours (click to find it)", "is-old", before);
-      old.addEventListener("click", () => {
-        const view = this.noteView(review.file);
-        const at = view && locate(view.editor.getValue(), item.original);
-        if (!at) return new Notice("This passage is no longer in the open note.");
-        view.editor.cm.dispatch({ selection: { anchor: at.from, head: at.to }, effects: EditorView.scrollIntoView(at.from, { y: "center" }) });
-      });
-    }
+    if (item.original) side("Yours (click to find it)", "is-old", before);
+    card.addClass("is-change");
+    // A click on the card puts the cursor on the passage, or where a new paragraph would go. Selecting text to copy does not count.
+    card.addEventListener("click", (event) => {
+      if (card.hasClass("is-done") || event.target.closest("button, textarea, input, a") || !activeWindow.getSelection().isCollapsed) return;
+      void this.goTo(item, review);
+    });
     if (item.proposed) side(item.original ? "Proposed" : "New paragraph", "is-new", item.original ? after : [item.proposed, "", ""]);
     else card.createDiv({ cls: "draft-review-small", text: "Proposed: remove it" });
     if (item.why) card.createEl("p", { cls: "draft-review-why", text: item.why });
@@ -953,16 +974,82 @@ class ReviewView extends ItemView {
 
     const buttons = card.createDiv({ cls: "draft-review-buttons" });
     const note = card.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
-    const apply = buttons.createEl("button", { cls: "mod-cta", text: "Apply" });
-    apply.addEventListener("click", async () => {
-      const problem = await this.apply(item, review);
-      if (problem) return note.setText(problem);
+    const entry = {
+      check: newNumbers(item.proposed, source).length > 0,
+      apply: async () => {
+        const problem = await this.apply(item, review);
+        if (problem) { note.setText(problem); return false; }
+        this.close(entry);
+        card.empty();
+        card.addClass("is-done");
+        card.setText("Applied. Ctrl+Z in the note undoes it.");
+        return true;
+      },
+    };
+    this.open.push(entry);
+    buttons.createEl("button", { cls: "mod-cta", text: "Apply" }).addEventListener("click", async () => { await entry.apply(); this.allNote.setText(""); });
+    buttons.createEl("button", { text: "Skip" }).addEventListener("click", () => { this.close(entry); card.remove(); });
+    if (item.proposed) this.copyButton(buttons, item.proposed);
+    return card;
+  }
+
+  close(entry) { this.open = this.open.filter((e) => e !== entry); this.refresh(); }
+
+  refresh() {
+    const n = this.open.length;
+    this.allButton.toggle(n > 1);
+    this.allButton.setText(`Apply all (${n})`);
+  }
+
+  async applyAll() {
+    let applied = 0;
+    for (const entry of this.open.filter((e) => !e.check)) if (await entry.apply()) applied++;
+    const left = this.open.length;
+    this.allNote.setText(`Applied ${applied}.${left ? ` ${left} left for you to check one by one.` : ""} Ctrl+Z in the note undoes one at a time.`);
+  }
+
+  // Puts the cursor in the note where the change goes.
+  async goTo(item, review) {
+    const view = this.noteView(review.file);
+    if (!view) return new Notice(`Open "${review.title}" first.`);
+    if (view.getMode() !== "source") await view.setState({ ...view.getState(), mode: "source" }, { history: false });
+    const cm = view.editor.cm;
+    const at = changeFor(cm.state.doc.toString(), item, review);
+    if (!at) return new Notice("This passage is no longer in the open note.");
+    cm.dispatch({ selection: item.original ? { anchor: at.from, head: at.to } : { anchor: at.from }, effects: EditorView.scrollIntoView(at.from, { y: "center" }) });
+    cm.focus();
+  }
+
+  // A second, short round: the AI writes the idea as changes, which then show as cards to apply or skip.
+  async writeIdea(idea, card, button, review, source) {
+    const note = card.querySelector(".draft-in-the-loop-note.is-idea") || card.createDiv({ cls: "draft-in-the-loop-note mod-warning is-idea" });
+    if (this.running) return note.setText("Wait for the review to finish first.");
+    const target = this.again(review);
+    if (!target) return note.setText(`Open "${review.title}" first, then press Apply again.`);
+    this.running = true;
+    this.button.setText("Stop");
+    button.disabled = true;
+    button.setText(`${PROGRAMS[this.plugin.settings.provider].name} is writing…`);
+    note.setText("");
+    try {
+      const reply = await this.plugin.reviewer.ask(buildReview({ prompt: ideaPrompt(idea), ask: "", title: target.title, text: target.text, answers: [] }));
+      const result = readReview(reply, target.doc, target);
+      if (!result.suggestions.length) throw new Error(result.summary || "no change could be written for it. Use Copy instead.");
       card.empty();
       card.addClass("is-done");
-      card.setText("Applied. Ctrl+Z in the note undoes it.");
-    });
-    buttons.createEl("button", { text: "Skip" }).addEventListener("click", () => card.remove());
-    if (item.proposed) this.copyButton(buttons, item.proposed);
+      card.setText(`Written as ${result.suggestions.length} change${result.suggestions.length === 1 ? "" : "s"} below. Apply or skip each one.${result.lost ? ` ${lostText(result.lost)}` : ""}`);
+      let last = card;
+      for (const item of result.suggestions) { const made = this.card(this.results, item, target, `${source}\n${target.doc}`); last.after(made); last = made; }
+      this.refresh();
+    } catch (e) {
+      note.setText(e.message === "Stopped" ? "Stopped. Your note is unchanged." : `Not written: ${e.message}`);
+    } finally {
+      this.plugin.reviewer.stop();
+      this.running = false;
+      this.button.setText("Review");
+      button.disabled = false;
+      if (button.isConnected) button.setText("Apply");
+    }
   }
 
   warnNumbers(card, text, source) {
@@ -1215,4 +1302,4 @@ module.exports = class DraftInTheLoop extends Plugin {
   }
 };
 
-module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS };
+module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, ideaPrompt, readReview, Library, READY_PROMPTS };

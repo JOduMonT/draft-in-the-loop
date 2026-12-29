@@ -74,6 +74,10 @@ The pencil at the bottom right turns suggestions on and off.
 1. Open the panel with the speech bubble in the left bar, or the command **Review this note**.
 2. Choose a prompt, and add a wish if you like. Select a passage first to review only that part.
 3. Press **Review**, then **Apply**, **Skip** or **Copy** for each change. Ctrl+Z (Cmd+Z on a Mac) takes back one change at a time.
+4. Click a card to see where its change goes: the note selects that passage, or puts the cursor where a new paragraph would go.
+5. **Apply all** takes every open change at once, except those with a number to check: you apply those one by one.
+6. An idea has **Apply** too: the AI writes it as changes, shown as new cards to Apply or Skip. Your note waits for you.
+7. Select a question to copy it, or use its copy button.
 
 Six prompts are ready: full review, clarity, style, refine, titles, and a ghostwriter that asks you questions and writes from your answers. You can edit them and add your own.
 
@@ -117,7 +121,7 @@ Some things are enforced by the plugin's code. Others are instructions: text tha
 | The AI gets no tools and none of your MCP servers, so text in a note cannot make it open files or run programs | Follow your writing style |
 | The maximum length of a suggestion | Write in the language of your text |
 | With OpenCode, nothing is sent if your chosen model is not available. It would otherwise switch to a free one from another company | |
-| A warning when a proposed change holds a number that is not in your text | |
+| A warning when a proposed change holds a number that is not in your text. Apply all leaves those for you | |
 
 So read each change before you accept it. You are the author.
 

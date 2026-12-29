@@ -14,7 +14,7 @@ const stub = {
   "@codemirror/commands": { isolateHistory: {} },
 };
 Module._load = (name, ...rest) => stub[name] || load(name, ...rest);
-const { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS } = require("../main.js").test;
+const { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, ideaPrompt, readReview, Library, READY_PROMPTS } = require("../main.js").test;
 
 const at = (text) => [text.replace("|", ""), text.indexOf("|")];
 const yes = (t) => assert.equal(canSuggest(...at(t)), true, t);
@@ -88,6 +88,9 @@ assert.deepEqual(DEFAULTS.folders, []); // a fresh install sends nothing
 console.log("settings: pass");
 
 // Review
+const asks = ideaPrompt({ text: "Move the tables to the end.", why: "They interrupt the story." });
+assert.ok(asks.includes("Idea: Move the tables to the end.\nWhy: They interrupt the story.") && asks.includes("in suggestions") && asks.includes("Leave ideas and questions empty"));
+assert.ok(!ideaPrompt({ text: "A title", why: "" }).includes("Why:"));
 const doc = "---\nmood: calm here\n---\nIt\u2019s a calm here. Go go go.\n\n1. One\u00a0thing at 3.5 km.\n";
 assert.deepEqual(locate(doc, "It's a calm here."), { from: doc.indexOf("It"), to: doc.indexOf(" Go") });
 assert.equal(locate(doc, "mood: calm"), null);           // never the properties
