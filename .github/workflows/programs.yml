@@ -1,0 +1,26 @@
+name: Programs
+
+# The newest version of each AI program, against a pretend AI company. No account is needed.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --prefix "${{ runner.temp }}/programs" @anthropic-ai/claude-code @openai/codex @google/gemini-cli opencode-ai
+      - run: node test/programs.js "${{ runner.temp }}/programs/node_modules/.bin"

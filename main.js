@@ -1,24 +1,26 @@
 // Grey inline suggestions while you write: Tab accepts, Esc dismisses.
 // A side panel reviews a note on demand: nothing changes until Apply is pressed.
-// Talks only to the Claude Code program installed on this computer, with its own sign-in.
-// Claude gets no tools and no MCP servers here, so note text can never make it act.
+// Talks only to an AI program installed on this computer (Claude Code, Codex, Gemini CLI or OpenCode), with its own sign-in.
+// It gets no tools and no MCP servers here, so note text can never make it act.
 const { Plugin, Notice, PluginSettingTab, Setting, ItemView, MarkdownView, Modal, setIcon, editorInfoField } = require("obsidian");
 const { StateField, StateEffect, Prec } = require("@codemirror/state");
 const { EditorView, Decoration, WidgetType, keymap, ViewPlugin } = require("@codemirror/view");
 const { isolateHistory } = require("@codemirror/commands");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
 const fs = require("fs");
 const os = require("os");
+const crypto = require("crypto");
 const path = require("path");
 
 const DEFAULTS = {
   enabled: true,
   delayMs: 500,              // pause in typing before asking
   folders: [],               // suggestions only in these folders and their subfolders, "/" is the whole vault. Empty: nothing is sent.
-  model: "sonnet",           // clearly better endings than "haiku", which is about twice as fast
+  provider: "claude",        // which program answers, see PROGRAMS
+  models: { claude: "sonnet", codex: "", gemini: "flash", opencode: "" }, // empty: the program's own choice. "sonnet" gives clearly better endings than "haiku", which is about twice as fast
+  programs: { claude: "", codex: "", gemini: "", opencode: "" }, // paths, empty: look in the usual places
   maxWords: 15,
   style: "",                 // empty: match the text
-  program: "",               // path of the Claude Code program, empty: look in the usual places
   library: "Draft in the Loop/prompts.sqlite", // in the vault, so it survives a removal of the plugin
   beforeChars: 1500,         // text sent from before the cursor
   afterChars: 300,           // text sent from after the cursor
@@ -27,8 +29,8 @@ const MODELS = { sonnet: "Better: Sonnet, about 1 to 4 seconds", haiku: "Faster:
 const DELAY = { min: 200, max: 10000 };
 const WORDS = { min: 3, max: 40 };
 const MIN_LINE_CHARS = 8;    // no suggestion on a nearly empty line
-const MAX_TURNS = 10;        // fresh Claude after this many, so old text does not pile up
-const IDLE_MS = 5 * 60000;   // stop Claude when nobody writes
+const MAX_TURNS = 10;        // a fresh start after this many, so old text does not pile up
+const IDLE_MS = 5 * 60000;   // stop the program when nobody writes
 const TIMEOUT_MS = 10000;
 const REVIEW_TIMEOUT_MS = 180000;
 const REVIEW_MAX_CHARS = 60000;
@@ -70,19 +72,21 @@ Use an empty list when there is nothing useful to say. If the text is good, say 
 
 Never invent a fact about the writer: no moment they lived, feeling, date, number, name, place, result or quote that is not in TEXT, ASK or ANSWERS. When the text would be better with one, ask for it in questions and do not fill the gap yourself. Suggestions keep the meaning: no new claim, reason, example or nuance that the writer did not give, and no claim made stronger. A thought worth adding goes in questions.
 Keep the writer's voice, and their unusual but correct choices. Leave links, code and quotes from other people as they are.
-Write in the language of TEXT, also in summary, why and questions.
+Every word you write is in the language of TEXT, also in summary, why, ideas and questions: English for an English text, French for a French one. The writer's name, account, computer and folders say nothing about the language.
 Style: ${style || "match the text"}`;
 
 const list = (items) => ({ type: "array", items });
-const strings = (...names) => ({ type: "object", properties: Object.fromEntries(names.map((n) => [n, { type: "string" }])), required: names });
+const strings = (...names) => ({ type: "object", properties: Object.fromEntries(names.map((n) => [n, { type: "string" }])), required: names, additionalProperties: false });
 const REVIEW_SCHEMA = {
   type: "object",
   properties: { summary: { type: "string" }, suggestions: list(strings("original", "proposed", "why")), ideas: list(strings("text", "why")), questions: list({ type: "string" }) },
   required: ["summary", "suggestions", "ideas", "questions"],
+  additionalProperties: false,
 };
 
-const autocompleteConfig = (s) => ({ model: s.model, effort: "low", system: systemPrompt(s), timeoutMs: TIMEOUT_MS, program: s.program });
-const reviewConfig = (s) => ({ model: "sonnet", effort: "medium", system: reviewPrompt(s), timeoutMs: REVIEW_TIMEOUT_MS, schema: REVIEW_SCHEMA, program: s.program });
+const programConfig = (s) => ({ provider: s.provider, program: s.programs[s.provider], model: s.models[s.provider] });
+const autocompleteConfig = (s) => ({ ...programConfig(s), effort: "low", system: systemPrompt(s), timeoutMs: TIMEOUT_MS });
+const reviewConfig = (s) => ({ ...programConfig(s), ...(s.provider === "claude" ? { model: "sonnet" } : {}), effort: "medium", system: reviewPrompt(s), timeoutMs: REVIEW_TIMEOUT_MS, schema: REVIEW_SCHEMA });
 
 // The library starts with these. After that, the SQLite file is the only source.
 const READY_PROMPTS = [
@@ -117,15 +121,26 @@ function parseLibrary(text) {
   return /[^/]\.sqlite$/i.test(file) && !/[:*?"<>|]/.test(file) && file.split("/").every((part) => part.trim() && !/^\.+$/.test(part)) ? file : null;
 }
 
+// The name of a model as a program expects it, "" for its own choice, or null. OpenCode names the company too: company/model.
+function parseModel(text, provider) {
+  const model = String(text ?? "").trim();
+  if (provider === "claude") return Object.hasOwn(MODELS, model) ? model : null;
+  if (!model) return "";
+  return /^[a-z0-9][\w.:/@+-]*$/i.test(model) && (provider !== "opencode" || /^[^/]+\/./.test(model)) ? model : null;
+}
+
 // A damaged settings file falls back to the defaults, one setting at a time.
 function readSettings(saved) {
   const s = Object.assign({}, DEFAULTS, saved);
   if (typeof s.enabled !== "boolean") s.enabled = DEFAULTS.enabled;
   s.delayMs = parseNumber(s.delayMs, DELAY) ?? DEFAULTS.delayMs;
   s.maxWords = parseNumber(s.maxWords, WORDS) ?? DEFAULTS.maxWords;
-  if (!Object.hasOwn(MODELS, s.model)) s.model = DEFAULTS.model;
+  if (!Object.hasOwn(PROGRAMS, s.provider)) s.provider = DEFAULTS.provider;
+  const given = (group, id) => (s[group] && typeof s[group][id] === "string" ? s[group][id] : DEFAULTS[group][id]);
+  const each = (value) => Object.fromEntries(Object.keys(PROGRAMS).map((id) => [id, value(id)]));
+  s.models = each((id) => parseModel(given("models", id), id) ?? DEFAULTS.models[id]);
+  s.programs = each((id) => given("programs", id));
   if (typeof s.style !== "string") s.style = DEFAULTS.style;
-  if (typeof s.program !== "string") s.program = DEFAULTS.program;
   s.library = parseLibrary(s.library) || DEFAULTS.library;
   s.folders = Array.isArray(s.folders) ? parseFolders(s.folders.filter((f) => typeof f === "string").join("\n")) : DEFAULTS.folders;
   return s;
@@ -159,7 +174,7 @@ function buildPrompt(doc, pos, beforeChars, afterChars) {
 // "An" + "An instruction" gives " instruction". Without that word the join is a guess, so show nothing.
 function cleanSuggestion(reply, before, maxWords = Infinity) {
   const text = joinReply(reply, before);
-  // Claude is asked to stay short; this makes the limit certain. It stops at a punctuation mark if there is one.
+  // The AI is asked to stay short; this makes the limit certain. It stops at a punctuation mark if there is one.
   const words = [...text.matchAll(/\S+/g)];
   if (words.length <= maxWords) return text;
   const cut = text.slice(0, words[maxWords].index).trimEnd();
@@ -174,7 +189,7 @@ function joinReply(reply, before) {
   const plain = (s) => s.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
   const line = before.slice(before.lastIndexOf("\n") + 1).trimEnd();
   const spaced = /\s$/.test(before);
-  // Longest overlap first: Claude sometimes repeats more than the last word.
+  // Longest overlap first: the AI sometimes repeats more than the last word.
   for (let n = Math.min(line.length, text.length); n >= lastWord(line).length && n > 0; n--) {
     if (plain(line.slice(-n)) !== plain(text.slice(0, n))) continue;
     const rest = text.slice(n);
@@ -214,7 +229,7 @@ function changeFor(doc, item, review) {
   return end === undefined ? null : { from: end, to: end, insert: (doc.slice(0, end).trim() ? "\n\n" : "") + item.proposed };
 }
 
-// Numbers that Claude added. This check runs in code, so it does not depend on Claude following its instructions.
+// Numbers that the AI added. This check runs in code, so it does not depend on the AI following its instructions.
 function newNumbers(text, source) {
   const numbers = (s) => s.replace(/^[ \t>]*\d+[.)]\s/gm, "").match(/\d+(?:[.,:]\d+)*/g) || [];
   const known = new Set(numbers(source));
@@ -237,7 +252,8 @@ function buildReview({ prompt, ask, title, text, answers }) {
 
 // Keeps what can be used and counts what cannot: a passage that is not in the note word for word cannot be applied.
 function readReview(reply, doc, review) {
-  if (!reply || typeof reply !== "object") throw new Error("Claude's answer could not be read. Try again.");
+  if (typeof reply === "string") { try { reply = JSON.parse(reply.slice(reply.indexOf("{"), reply.lastIndexOf("}") + 1)); } catch { reply = null; } }
+  if (!reply || typeof reply !== "object") throw new Error("The answer could not be read. Try again.");
   const text = (v) => (typeof v === "string" ? v.trim() : "");
   const array = (v) => (Array.isArray(v) ? v : []);
   const all = array(reply.suggestions).map((s) => ({ original: text(s.original), proposed: text(s.proposed), why: text(s.why) })).filter((s) => s.original !== s.proposed);
@@ -288,42 +304,262 @@ class Library {
   remove(id) { this.use((db) => db.prepare("DELETE FROM prompts WHERE id = ?").run(id)); }
 }
 
-// ---------- Claude, kept running so that answers are quick ----------
+// ---------- The AI program, kept running so that answers are quick ----------
 
-// An app started from the desktop often gets a short PATH, so look in the usual places first.
-function findClaude(chosen) {
-  if (chosen) return chosen;
-  const home = os.homedir();
-  const places = process.platform === "win32"
-    ? [path.join(home, ".local", "bin", "claude.exe"), path.join(process.env.LOCALAPPDATA || home, "Microsoft", "WinGet", "Links", "claude.exe")]
-    : [path.join(home, ".local", "bin", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude", path.join(home, ".claude", "local", "claude")];
-  return places.find((p) => fs.existsSync(p)) || "claude";
+// Each one runs with its own sign-in, no tools and no MCP servers.
+const PROGRAMS = {
+  claude: { name: "Claude Code", sentTo: "Anthropic", command: "claude", launch: launchClaude, talk: talkClaude },
+  codex: { name: "Codex", sentTo: "OpenAI", command: "codex", launch: launchCodex, talk: talkCodex },
+  gemini: { name: "Gemini CLI", sentTo: "Google", command: "gemini", launch: launchGemini, talk: talkAcp, note: " Gemini CLI no longer accepts a personal Google account: use an API key or a company account." },
+  opencode: { name: "OpenCode", command: "opencode", launch: launchOpenCode, talk: talkAcp },
+};
+
+// OpenCode works with many companies: the first part of the model name says which one.
+function sentTo({ provider, models }) {
+  return PROGRAMS[provider].sentTo || (models[provider] ? `${models[provider].split("/")[0]} (through OpenCode)` : "the company of the model you choose");
 }
 
-class Claude {
-  // config() gives { model, effort, system, timeoutMs, schema, program }. It is read at each question, so a change on the settings page counts from the next one.
+const exists = (file) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+
+// An app started from the desktop often gets a short PATH, so look in the usual places first.
+function programFolders() {
+  const home = os.homedir();
+  const { LOCALAPPDATA: local = home, APPDATA: roaming = home, ProgramFiles: programs = "C:\\Program Files" } = process.env;
+  const usual = process.platform === "win32"
+    ? [path.join(home, ".local", "bin"), path.join(local, "Microsoft", "WinGet", "Links"), path.join(local, "Programs", "OpenAI", "Codex", "bin"), path.join(roaming, "npm"), path.join(local, "pnpm"), path.join(home, "scoop", "shims"), path.join(programs, "nodejs")]
+    : [path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", path.join(home, ".claude", "local"), path.join(home, ".npm-global", "bin")];
+  const inPath = (process.env.PATH || process.env.Path || "").split(path.delimiter).filter((folder) => path.isAbsolute(folder));
+  return [...new Set([...usual, path.join(home, ".opencode", "bin"), path.join(home, ".bun", "bin"), ...inPath])];
+}
+
+// Gives { file, args }, or null when the program is not there.
+function findProgram(command, chosen, folders = programFolders()) {
+  const names = process.platform === "win32" ? [`${command}.exe`, `${command}.cmd`] : [command];
+  const file = chosen || folders.flatMap((folder) => names.map((name) => path.join(folder, name))).find(exists);
+  if (!file || !exists(file)) return null;
+  return /\.cmd$/i.test(file) ? readShim(file, folders) : { file, args: [] };
+}
+
+// npm on Windows installs a small .cmd file that points to the real program. Start that one, without a command shell in between.
+function readShim(file, folders) {
+  const target = /"%(?:~dp0|dp0%)\\?([^"%]+)"\s+%\*/.exec(fs.readFileSync(file, "utf8"));
+  const real = target && path.resolve(path.dirname(file), target[1]);
+  if (!real || !exists(real)) return null;
+  if (/\.exe$/i.test(real)) return { file: real, args: [] };
+  const node = [path.dirname(file), ...folders].map((folder) => path.join(folder, "node.exe")).find(exists);
+  return node ? { file: node, args: [real] } : null;
+}
+
+// A folder of our own, so the program picks up no project files. On a shared computer, nobody else may have put files there.
+function ownFolder(name) {
+  const user = process.getuid ? process.getuid() : "";
+  let folder = path.join(os.tmpdir(), `draft-in-the-loop${user}`);
+  for (const part of ["", name]) {
+    folder = path.join(folder, part);
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const info = fs.lstatSync(folder);
+    if (!info.isDirectory() || (process.getuid && (info.uid !== user || info.mode & 0o022))) throw new Error(`The folder ${folder} belongs to somebody else.`);
+  }
+  return folder;
+}
+
+function launchClaude({ model, effort, system, schema }) {
+  return {
+    args: ["-p", "--model", model, "--effort", effort, ...(schema ? ["--json-schema", JSON.stringify(schema)] : []),
+      "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+      "--no-session-persistence", "--system-prompt", system],
+    // Use the account that Claude Code is signed in to, never a key left in the environment.
+    env: { MAX_THINKING_TOKENS: "0", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ANTHROPIC_API_KEY: undefined },
+  };
+}
+
+function launchCodex() { return { args: ["app-server"], env: {} }; } // the locks are in talkCodex
+
+function launchGemini(config, folder) {
+  const file = (name, text) => { const f = path.join(folder, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text, { mode: 0o600 }); return f; };
+  file(".gemini/settings.json", JSON.stringify({
+    tools: { core: [] }, skills: { enabled: false }, hooksConfig: { enabled: false },
+    experimental: { enableAgents: false, autoMemory: false }, privacy: { usageStatisticsEnabled: false }, general: { enableAutoUpdate: false, sessionRetention: { enabled: true, maxAge: "1d" } }, // it keeps chats on disk and has no switch for that
+  }));
+  const deny = file("deny.toml", ["*", "mcp"].map((which) => `[[rule]]\n${which === "mcp" ? "mcpName" : "toolName"} = "*"\ndecision = "deny"\npriority = 999\n`).join("\n"));
+  return {
+    args: ["--acp", "--policy", deny, "--extensions", "none", "--allowed-mcp-server-names", "none", ...(config.model ? ["--model", config.model] : [])],
+    env: { GEMINI_SYSTEM_MD: file("system.md", plainSystem(config)), GEMINI_CLI_NO_RELAUNCH: "true", GEMINI_CLI_TRUST_WORKSPACE: "true" }, // the folder is ours: read the settings above
+  };
+}
+
+async function launchOpenCode(config, folder, run) {
+  if (!config.model) throw new Error("Choose a model for OpenCode in the settings.");
+  const deny = { "*": "deny" };
+  const env = {
+    OPENCODE_PERMISSION: JSON.stringify(deny), OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+    OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DB: ":memory:", // no chats on disk
+  };
+  // It has no switch for all MCP servers, so ask for its settings and switch off each server by name.
+  const { mcp = {} } = JSON.parse(await run(["debug", "config", "--pure"], env));
+  return {
+    args: ["acp", "--pure"],
+    env: {
+      ...env,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        model: config.model, default_agent: "draft", share: "disabled", autoupdate: false, permission: deny,
+        mcp: Object.fromEntries(Object.keys(mcp).map((name) => [name, { enabled: false }])),
+        agent: { draft: { mode: "primary", prompt: plainSystem(config), permission: deny }, title: { disable: true } },
+      }),
+    },
+  };
+}
+
+// These programs cannot be held to a schema, so the form of the answer is an instruction and readReview checks it.
+const plainSystem = ({ system, schema }) => schema ? `${system}\n\nReply with one JSON object and nothing else, no code fence. It follows this JSON Schema:\n${JSON.stringify(schema)}` : system;
+
+// Each talk function gives { line, ask }: line handles one message from the program, ask resolves with the answer.
+// fail(error) ends the question and stops the program.
+
+function talkClaude({ send, fail }) {
+  let job;
+  return {
+    ask(prompt) {
+      send({ type: "user", message: { role: "user", content: prompt } });
+      return new Promise((resolve, reject) => { job = { resolve, reject }; });
+    },
+    line(event) {
+      // Never spend paid extra usage on suggestions.
+      if (event.type === "rate_limit_event" && event.rate_limit_info && event.rate_limit_info.isUsingOverage) return fail(new Error("Claude plan limit reached"));
+      if (event.type !== "result" || !job) return;
+      if (event.is_error) job.reject(new Error(String(event.result || "Claude error")));
+      else job.resolve(event.structured_output || event.result);
+    },
+  };
+}
+
+// The readable part of an error: some programs wrap the company's answer in JSON, more than once.
+function plainError(error) {
+  let text = String((error && ((error.data && error.data.details) || error.message)) || "Unknown problem");
+  for (let i = 0; i < 4; i++) {
+    try { const inner = JSON.parse(text); text = String((inner.error && inner.error.message) || inner.message || text); } catch { break; }
+  }
+  return text.length > 200 ? text.slice(0, 200) + "…" : text;
+}
+
+// The message format that the other programs share: JSON-RPC, one message per line.
+function rpc(send, heard) {
+  const open = new Map();
+  let last = 0;
+  return {
+    notify: (method, params) => send({ jsonrpc: "2.0", method, params }),
+    request(method, params) {
+      const id = ++last;
+      send({ jsonrpc: "2.0", id, method, params });
+      return new Promise((resolve, reject) => open.set(id, { resolve, reject }));
+    },
+    line: (m) => {
+      if (m.method && m.id !== undefined) { // the program asks for something, such as a permission: never given
+        send({ jsonrpc: "2.0", id: m.id, ...(m.method === "session/request_permission" ? { result: { outcome: { outcome: "cancelled" } } } : { error: { code: -32601, message: "Not available" } }) });
+      } else if (m.method) heard(m.method, m.params || {});
+      else if (open.has(m.id)) {
+        const { resolve, reject } = open.get(m.id);
+        open.delete(m.id);
+        if (m.error) reject(new Error(plainError(m.error))); else resolve(m.result || {});
+      }
+    },
+  };
+}
+
+const ME = { name: "draft-in-the-loop", title: "Draft in the Loop", version: "1" };
+
+function talkCodex({ send, fail, config, folder }) {
+  let turn;
+  const codex = rpc(send, (method, p) => {
+    if (method === "account/rateLimits/updated") {
+      const full = [p.rateLimits.primary, p.rateLimits.secondary].some((w) => w && w.usedPercent >= 100);
+      if (full && p.rateLimits.credits && p.rateLimits.credits.hasCredits) fail(new Error("Codex plan limit reached")); // never spend paid credits
+    }
+    if (!turn || p.threadId !== turn.thread) return;
+    if (method === "item/completed" && p.item.type === "agentMessage") turn.text = p.item.text;
+    if (method !== "turn/completed") return;
+    if (p.turn.status === "completed") turn.resolve(turn.text || "");
+    else turn.reject(new Error(plainError(p.turn.error)));
+  });
+  const ready = codex.request("initialize", { clientInfo: ME, capabilities: { experimentalApi: true, requestAttestation: false } }).then(() => codex.notify("initialized"));
+  return {
+    line: codex.line,
+    async ask(prompt) {
+      await ready;
+      const started = await codex.request("thread/start", {
+        isolatedDynamicTools: true, dynamicTools: [], environments: [], ephemeral: true, approvalPolicy: "never", sandbox: "read-only",
+        cwd: folder, baseInstructions: config.system, developerInstructions: "Answer with text only.", ...(config.model ? { model: config.model } : {}),
+      });
+      if (started.isolatedDynamicTools !== true) throw new Error("This version of Codex cannot switch off its tools. Update Codex.");
+      return new Promise((resolve, reject) => {
+        turn = { thread: started.thread.id, resolve, reject };
+        codex.request("turn/start", { threadId: turn.thread, input: [{ type: "text", text: prompt, text_elements: [] }], effort: config.effort, ...(config.schema ? { outputSchema: config.schema } : {}) }).catch(reject);
+      });
+    },
+  };
+}
+
+// Agent Client Protocol, for Gemini CLI and OpenCode.
+function talkAcp({ send, fail, config, folder }) {
+  let session, text;
+  const agent = rpc(send, (method, { sessionId, update }) => {
+    if (method !== "session/update" || sessionId !== session) return;
+    if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") text += update.content.text;
+    if (update.sessionUpdate === "tool_call") fail(new Error(`${PROGRAMS[config.provider].name} tried to use a tool, so it was stopped`));
+  });
+  const ready = agent.request("initialize", { protocolVersion: 1, clientInfo: ME, clientCapabilities: {} });
+  return {
+    line: agent.line,
+    async ask(prompt) {
+      await ready;
+      const { sessionId, configOptions = [] } = await agent.request("session/new", { cwd: folder, mcpServers: [] });
+      // Without a sign-in for the chosen model, OpenCode silently takes a free one from another company. Nothing is sent before this check.
+      const model = configOptions.find((option) => option.id === "model");
+      if (config.provider === "opencode" && (!model || model.currentValue !== config.model)) throw new Error(`OpenCode does not offer ${config.model}. Sign in to that company in OpenCode, or choose another model.`);
+      session = sessionId;
+      text = "";
+      const { stopReason } = await agent.request("session/prompt", { sessionId: session, prompt: [{ type: "text", text: prompt }] });
+      agent.request("session/close", { sessionId: session }).catch(() => {});
+      if (stopReason !== "end_turn") throw new Error(`${PROGRAMS[config.provider].name} stopped early (${stopReason})`);
+      return text;
+    },
+  };
+}
+
+class Assistant {
+  // config() gives { provider, program, model, effort, system, timeoutMs, schema, folder }. It is read at each question, so a change on the settings page counts from the next one.
   constructor(config) {
     this.config = config;
     this.job = null;
     this.turns = 0;
   }
 
-  start() {
-    // An empty folder, so Claude picks up no project files.
-    const cwd = path.join(os.tmpdir(), "draft-in-the-loop");
-    fs.mkdirSync(cwd, { recursive: true });
-    const env = { ...process.env, MAX_THINKING_TOKENS: "0", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
-    delete env.ANTHROPIC_API_KEY; // use the account that Claude Code is signed in to, never a key left in the environment
-    const { model, effort, system, schema, program } = this.config();
-    const child = spawn(findClaude(program), [
-      "-p", "--model", model, "--effort", effort, ...(schema ? ["--json-schema", JSON.stringify(schema)] : []),
-      "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-      "--no-session-persistence", "--system-prompt", system,
-    ], { cwd, env, windowsHide: true });
+  async start() {
+    const config = this.config();
+    const mine = this.starting = {}; // stop() takes it away
+    const { name, command, launch, talk } = PROGRAMS[config.provider];
+    const folder = ownFolder(config.folder);
+    const program = findProgram(command, config.program);
+    if (!program) throw new Error(`${name} was not found. Install it, or fill in its path in the settings.`);
+    // A program that is a script needs its own folder and the usual ones to find Node.js.
+    const PATH = [path.dirname(program.file), ...programFolders()].join(path.delimiter);
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+    const options = (extra) => ({ cwd: folder, env: { ...inherited, PATH, ...extra }, windowsHide: true });
+    const run = (args, extra) => new Promise((resolve, reject) => {
+      execFile(program.file, [...program.args, ...args], { ...options(extra), timeout: 10000, maxBuffer: 1e7 }, (e, out) => { if (e) reject(new Error(`${name} could not start`)); else resolve(out); });
+    });
+    const { args, env } = await launch(config, folder, run);
+    if (this.starting !== mine) throw new Error("Stopped");
+    const child = spawn(program.file, [...program.args, ...args], options(env));
     this.child = child;
-    this.startedWith = this.signature();
+    this.startedWith = JSON.stringify(config);
     this.turns = 0;
+    this.talk = talk({
+      config, folder,
+      send: (message) => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + "\n"); },
+      fail: (error) => { if (this.child === child) { this.finish(error); this.stop(); } },
+    });
     let buffer = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -337,22 +573,12 @@ class Claude {
     });
     child.stdin.on("error", () => {});
     child.stderr.resume();
-    child.on("error", (e) => this.onEnd(child, e.code === "ENOENT" ? "Claude Code was not found. Install it, or fill in its path in the settings." : e.message));
-    child.on("exit", () => this.onEnd(child, "Claude stopped"));
+    child.on("error", (e) => this.onEnd(child, e.message));
+    child.on("exit", () => this.onEnd(child, `${name} stopped`));
   }
 
   onLine(line) {
-    let event;
-    try { event = JSON.parse(line); } catch { return; }
-    // Never spend paid extra usage on suggestions.
-    if (event.type === "rate_limit_event" && event.rate_limit_info && event.rate_limit_info.isUsingOverage) {
-      this.finish(new Error("Claude plan limit reached"));
-      this.stop();
-      return;
-    }
-    if (event.type !== "result" || !this.job) return;
-    if (event.is_error) this.finish(new Error(String(event.result || "Claude error")));
-    else this.finish(null, event.structured_output || event.result);
+    try { this.talk.line(JSON.parse(line)); } catch { /* not a message for us */ }
   }
 
   onEnd(child, reason) {
@@ -372,24 +598,27 @@ class Claude {
   signature() { return JSON.stringify(this.config()); }
 
   // One question at a time; the caller waits for the answer before the next one.
-  ask(prompt) {
+  async ask(prompt) {
     if (this.child && (this.turns >= MAX_TURNS || this.startedWith !== this.signature())) this.stop();
-    if (!this.child) this.start();
+    if (!this.child) await this.start();
     this.turns++;
     window.clearTimeout(this.idle);
     this.idle = window.setTimeout(() => this.stop(), IDLE_MS);
     return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => { this.finish(new Error("Claude took too long")); this.stop(); }, this.config().timeoutMs);
-      this.job = { resolve, reject, timer };
-      this.child.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: prompt } }) + "\n");
+      const { timeoutMs, provider } = this.config();
+      const timer = window.setTimeout(() => { this.finish(new Error(`${PROGRAMS[provider].name} took too long`)); this.stop(); }, timeoutMs);
+      const job = this.job = { resolve, reject, timer };
+      const mine = (error, text) => { if (this.job === job) this.finish(error, text); }; // a late answer to a stopped question is dropped
+      this.talk.ask(prompt).then((text) => mine(null, text), (error) => mine(error));
     });
   }
 
   stop() {
     window.clearTimeout(this.idle);
+    this.starting = null;
     const child = this.child;
     this.child = null;
-    if (child) child.kill();
+    if (child) { child.stdin.end(); child.kill(); } // the closed input also ends a program that was started by a script
     this.finish(new Error("Stopped"));
   }
 }
@@ -460,7 +689,7 @@ class PromptModal extends Modal {
     const value = { id: this.item && this.item.id, name: this.item ? this.item.name : "", prompt: this.item ? this.item.prompt : "" };
     this.titleEl.setText(this.item ? "Edit prompt" : "New prompt");
     new Setting(el).setName("Name").addText((c) => c.setValue(value.name).onChange((v) => { value.name = v.trim(); }));
-    new Setting(el).setName("What should Claude do?").setClass("draft-in-the-loop-prompt")
+    new Setting(el).setName("What should the AI do?").setClass("draft-in-the-loop-prompt")
       .addTextArea((c) => c.setValue(value.prompt).onChange((v) => { value.prompt = v.trim(); }));
     const problem = el.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
     const attempt = (work) => {
@@ -549,7 +778,7 @@ class ReviewView extends ItemView {
 
   showTarget() {
     const t = this.target();
-    this.targetEl.setText(t ? `${t.selected ? "Selected text" : "Whole note"}: ${t.title}, ${words(t.text)} words. Sent to Anthropic when you press Review.` : "Open a note first.");
+    this.targetEl.setText(t ? `${t.selected ? "Selected text" : "Whole note"}: ${t.title}, ${words(t.text)} words. Sent to ${sentTo(this.plugin.settings)} when you press Review.` : "Open a note first.");
   }
 
   async review(earlier) {
@@ -565,9 +794,10 @@ class ReviewView extends ItemView {
     this.running = true;
     this.button.setText("Stop");
     this.results.empty();
-    const progress = this.results.createDiv({ cls: "draft-review-small", text: "Claude is reading…" });
+    const who = PROGRAMS[this.plugin.settings.provider].name;
+    const progress = this.results.createDiv({ cls: "draft-review-small", text: `${who} is reading…` });
     const started = Date.now();
-    const clock = window.setInterval(() => progress.setText(`Claude is reading… ${Math.round((Date.now() - started) / 1000)} s`), 1000);
+    const clock = window.setInterval(() => progress.setText(`${who} is reading… ${Math.round((Date.now() - started) / 1000)} s`), 1000);
     try {
       const reply = await this.plugin.reviewer.ask(buildReview({ prompt: prompt.prompt, ask, title: target.title, text: target.text, answers }));
       const source = [target.title, target.doc, ask, ...answers.map((a) => a.answer)].join("\n");
@@ -701,18 +931,27 @@ class ReviewView extends ItemView {
 class DraftSettings extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
 
-  display() {
+  display() { this.draw(); }
+
+  // Also runs when a choice changes other rows.
+  draw() {
     const { containerEl: el, plugin } = this;
     const s = plugin.settings;
     el.empty();
 
+    const program = PROGRAMS[s.provider];
+
+    new Setting(el).setName("AI program").setDesc(`Must be installed and signed in on this computer. Your text goes to ${sentTo(s)}.${program.note || ""}`)
+      .addDropdown((c) => c.addOptions(Object.fromEntries(Object.entries(PROGRAMS).map(([id, p]) => [id, p.name]))).setValue(s.provider)
+        .onChange(async (id) => { s.provider = id; await plugin.save(); this.draw(); }));
+
     new Setting(el).setName("Suggestions").setDesc("The same switch as the pencil at the bottom right.")
       .addToggle((c) => c.setValue(s.enabled).onChange((on) => plugin.toggle(on)));
 
-    this.number(el, "Pause before a suggestion", "In milliseconds: 1000 is one second. A longer pause asks less often and uses less of your Claude limits.", "delayMs", DELAY);
+    this.number(el, "Pause before a suggestion", "In milliseconds: 1000 is one second. A longer pause asks less often and uses less of your plan.", "delayMs", DELAY);
 
     const folders = new Setting(el).setName("Folders").setClass("draft-in-the-loop-wide")
-      .setDesc("Suggestions appear only here. One folder per line, subfolders included. Use / for the whole vault. Empty means nowhere. The text around your cursor in these folders is sent to Anthropic.");
+      .setDesc(`Suggestions appear only here. One folder per line, subfolders included. Use / for the whole vault. Empty means nowhere. The text around your cursor in these folders is sent to ${sentTo(s)}.`);
     const note = folders.descEl.createDiv({ cls: "draft-in-the-loop-note" });
     const report = () => {
       const missing = s.folders.filter((f) => f !== "/" && !this.app.vault.getAllLoadedFiles().some((x) => x.children && x.path.toLowerCase() === f.slice(0, -1).toLowerCase()));
@@ -724,36 +963,42 @@ class DraftSettings extends PluginSettingTab {
       .onChange(async (text) => { s.folders = parseFolders(text); report(); plugin.showStatus(); await plugin.save(); }));
     report();
 
-    new Setting(el).setName("Speed or quality")
-      .addDropdown((c) => c.addOptions(MODELS).setValue(s.model).onChange(async (v) => { s.model = v; await plugin.save(); }));
+    if (s.provider === "claude") {
+      new Setting(el).setName("Speed or quality").setDesc("For suggestions. Reviews use Sonnet.")
+        .addDropdown((c) => c.addOptions(MODELS).setValue(s.models.claude).onChange(async (v) => { s.models.claude = v; await plugin.save(); }));
+    } else {
+      this.path(el, "Model", s.provider === "opencode" ? "Needed: the company and the model, as \"opencode models\" lists them. Your text goes to that company." : `A fast model suits suggestions. Leave empty for ${program.name}'s own choice.`,
+        s.models, s.provider, (text) => parseModel(text, s.provider), s.provider === "opencode" ? "Use the form company/model." : "This is not a model name.", true);
+    }
 
     this.number(el, "Longest suggestion", "In words.", "maxWords", WORDS);
 
     new Setting(el).setName("Writing style").setClass("draft-in-the-loop-wide")
-      .setDesc("For suggestions and reviews, in your own words. This is an instruction: Claude usually follows it. The instruction never to invent personal facts always stays on.")
+      .setDesc("For suggestions and reviews, in your own words. This is an instruction: the AI usually follows it. The instruction never to invent personal facts always stays on.")
       .addTextArea((c) => c.setPlaceholder("Match the text").setValue(s.style).onChange(async (text) => { s.style = text.trim(); await plugin.save(); }));
 
     new Setting(el).setName("Review and prompt library")
       .setDesc("Reviews the open note, in any folder, only when you press Review.")
       .addButton((c) => c.setButtonText("Open the panel").onClick(() => { this.app.setting.close(); plugin.openReview(); }));
 
-    this.path(el, "Prompt library file", "In this vault. A new path starts a new library: move the old file there first to keep your prompts.", "library", parseLibrary, "Use a path inside the vault that ends in .sqlite.");
-    this.path(el, "Claude Code program", "Leave empty to find it by itself. Otherwise the full path of the program, for example the one that \"which claude\" or \"where claude\" shows.", "program",
-      (text) => { const file = text.trim().replace(/^"|"$/g, ""); return !file || (fs.existsSync(file) && !/\.(cmd|bat|ps1)$/i.test(file)) ? file : null; }, "This is not a program on this computer. On Windows, choose claude.exe.");
+    this.path(el, "Prompt library file", "In this vault. A new path starts a new library: move the old file there first to keep your prompts.", s, "library", parseLibrary, "Use a path inside the vault that ends in .sqlite.");
+    this.path(el, `Path of ${program.name}`, `Leave empty to find it by itself. Otherwise the full path, for example the one that "${process.platform === "win32" ? "where" : "which"} ${program.command}" shows.`, s.programs, s.provider,
+      (text) => { const file = text.trim().replace(/^"|"$/g, ""); return !file || findProgram(program.command, file) ? file : null; }, "There is no such program on this computer.");
   }
 
   // Saves only a path that passes the check, once the field loses the focus.
-  path(el, name, desc, key, parse, problem) {
+  path(el, name, desc, place, key, parse, problem, again = false) {
     const { plugin } = this;
     const setting = new Setting(el).setName(name).setDesc(desc).setClass("draft-in-the-loop-wide");
     const note = setting.descEl.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
     setting.addText((c) => {
-      c.setValue(plugin.settings[key]).inputEl.addEventListener("change", () => {
+      c.setValue(place[key]).inputEl.addEventListener("change", () => {
         const value = parse(c.getValue());
         note.setText(value === null ? problem : "");
         if (value === null) return;
-        plugin.settings[key] = value;
+        place[key] = value;
         void plugin.save();
+        if (again) this.draw(); // other rows say where the text goes
       });
     });
   }
@@ -780,8 +1025,10 @@ class DraftSettings extends PluginSettingTab {
 module.exports = class DraftInTheLoop extends Plugin {
   async onload() {
     this.settings = readSettings(await this.loadData());
-    this.claude = new Claude(() => autocompleteConfig(this.settings));
-    this.reviewer = new Claude(() => reviewConfig(this.settings));
+    // Each vault has its own folder for the program, one for suggestions and one for reviews.
+    const vault = crypto.createHash("sha256").update(this.app.vault.adapter.getBasePath()).digest("hex").slice(0, 12);
+    this.writer = new Assistant(() => ({ ...autocompleteConfig(this.settings), folder: `${vault}-write` }));
+    this.reviewer = new Assistant(() => ({ ...reviewConfig(this.settings), folder: `${vault}-review` }));
     this.library = new Library(() => path.join(this.app.vault.adapter.getBasePath(), this.settings.library));
     this.waiting = null;
 
@@ -820,7 +1067,7 @@ module.exports = class DraftInTheLoop extends Plugin {
     ]);
   }
 
-  onunload() { this.claude.stop(); this.reviewer.stop(); }
+  onunload() { this.writer.stop(); this.reviewer.stop(); }
 
   async openReview() {
     const { workspace } = this.app;
@@ -832,11 +1079,14 @@ module.exports = class DraftInTheLoop extends Plugin {
     await workspace.revealLeaf(leaf);
   }
 
-  save() { return this.saveData(this.settings); }
+  save() {
+    this.pausedUntil = 0; // a changed setting may solve the problem
+    return this.saveData(this.settings);
+  }
 
   async toggle(on = !this.settings.enabled) {
     this.settings.enabled = on;
-    if (!this.settings.enabled) this.claude.stop();
+    if (!this.settings.enabled) this.writer.stop();
     this.showStatus();
     await this.save();
     new Notice(this.settings.enabled ? "Suggestions are on" : "Suggestions are off");
@@ -865,10 +1115,10 @@ module.exports = class DraftInTheLoop extends Plugin {
 
     this.busy = true;
     try {
-      const reply = await this.claude.ask(buildPrompt(doc, pos, this.settings.beforeChars, this.settings.afterChars));
+      const reply = await this.writer.ask(buildPrompt(doc, pos, this.settings.beforeChars, this.settings.afterChars));
       this.showStatus();
       const text = cleanSuggestion(reply, doc.slice(0, pos), this.settings.maxWords);
-      // Show it only if nothing changed while Claude was thinking.
+      // Show it only if nothing changed while the AI was thinking.
       const same = view.dom.isConnected && view.state.doc.eq(state.doc) && view.state.selection.main.empty && view.state.selection.main.head === pos;
       if (text && same && this.settings.enabled) view.dispatch({ effects: setGhost.of({ pos, text }) });
     } catch (e) {
@@ -882,4 +1132,4 @@ module.exports = class DraftInTheLoop extends Plugin {
   }
 };
 
-module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, findClaude, systemPrompt, Claude, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS };
+module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS };

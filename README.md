@@ -5,7 +5,7 @@ An [Obsidian](https://obsidian.md) plugin for people who write their own text an
 - **While you write:** a grey suggestion finishes your sentence. Tab takes it, Esc or typing on removes it.
 - **When you are done:** a review in a side panel, with changes you accept one by one. Your note stays as it is until you press **Apply**.
 
-It runs on the [Claude Code](https://code.claude.com/docs) program that is already installed and signed in on your computer.
+It runs on an AI program that is already installed and signed in on your computer: [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex/cli), [Gemini CLI](https://geminicli.com/docs) or [OpenCode](https://opencode.ai/docs).
 
 ![A grey suggestion that finishes a sentence](docs/suggestion.png)
 
@@ -14,7 +14,16 @@ It runs on the [Claude Code](https://code.claude.com/docs) program that is alrea
 ## What you need
 
 - Obsidian 1.15.1 or later, on a computer. It does not work on a phone or tablet.
-- [Claude Code](https://code.claude.com/docs), installed and signed in with your own account. **Claude Code needs a paid Claude plan or a pay-per-use Anthropic account.** The plugin is free and asks for no payment itself.
+- One of these programs, installed and signed in with your own account. **The account may cost money.** The plugin is free and asks for no payment itself.
+
+| Program | Account | Your text goes to | Tested |
+| --- | --- | --- | --- |
+| Claude Code | A paid Claude plan or a pay-per-use Anthropic account | Anthropic | In Obsidian, with a real account |
+| Codex | A ChatGPT account or an OpenAI API key | OpenAI | In Obsidian, with a real account |
+| Gemini CLI | A Gemini API key or a company account. [Personal Google accounts stopped working](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) in June 2026 | Google | With a pretend account only |
+| OpenCode | An account with the company whose model you choose | That company | With a pretend account only |
+
+"With a pretend account" means that the real program runs through the plugin's own code, against a pretend AI company on the test computer. If you use one of those two, [tell me](https://github.com/JOduMonT/draft-in-the-loop/issues) how the suggestions are.
 
 Tested on Windows 11. macOS and Linux should work, but the plugin has not been tried in Obsidian there yet. [Tell me](https://github.com/JOduMonT/draft-in-the-loop/issues) how it goes.
 
@@ -31,6 +40,8 @@ The plugin is not in Obsidian's community directory yet.
 **With [BRAT](https://github.com/TfTHacker/obsidian42-brat)**, which also keeps it up to date: add the beta plugin `JOduMonT/draft-in-the-loop`.
 
 ## Use
+
+Choose your program first: Settings > Draft in the Loop > **AI program**. It starts on Claude Code. OpenCode also needs a model, written as `company/model`, the way `opencode models` lists them.
 
 ### Suggestions
 
@@ -56,11 +67,11 @@ Six prompts are ready: full review, clarity, style, refine, titles, and a ghostw
 
 ### Settings
 
-Pause length, folders, speed or quality, longest suggestion, your writing style in your own words, where the prompt library is stored, and the path of Claude Code if the plugin does not find it.
+The AI program and its model, pause length, folders, longest suggestion, your writing style in your own words, where the prompt library is stored, and the path of the program if the plugin does not find it. A small, fast model suits suggestions best.
 
 ## What is sent, and where
 
-Text goes to Anthropic, the company behind Claude, through Claude Code. [Claude Code's data usage page](https://code.claude.com/docs/en/data-usage) explains what Anthropic does with it.
+Text goes through the program you chose to the company in the table above. That company's terms say what happens with it, for example [Anthropic's data usage page](https://code.claude.com/docs/en/data-usage).
 
 | | Suggestions | Review |
 | --- | --- | --- |
@@ -68,15 +79,18 @@ Text goes to Anthropic, the company behind Claude, through Claude Code. [Claude 
 | **What** | Up to 1500 characters before the cursor and 300 after it, and your style text | The note or your selection, its title, the prompt, your wish, your answers and your style text |
 
 - **Not sent:** other notes, and the properties at the top of a note (unless you select them for a review).
-- **No telemetry:** the plugin collects nothing about you and contacts no other service. It starts Claude Code with its optional traffic turned off.
-- **Usage:** each suggestion and review counts toward the limits of your Claude plan, or is billed to your pay-per-use account. A longer pause uses less. On a plan, the plugin stops when Claude Code reports that paid extra usage has started.
+- **No telemetry:** the plugin collects nothing about you and contacts no other service. The programs may contact their own makers, for example to look for updates.
+- **Usage:** each suggestion and review counts toward the limits of your plan, or is billed to your pay-per-use account. A longer pause uses less. On a plan, the plugin stops when Claude Code reports that paid extra usage has started, or Codex that the plan is used up and paid credits are next.
+- **Your own instructions:** Gemini CLI also sends your personal `GEMINI.md`, and OpenCode your personal `AGENTS.md`, if you have one. They have no switch for that. Claude Code and Codex do not send yours.
 
 **Outside your vault**, the plugin:
 
-- looks for the Claude Code program in its usual install folders, and runs it
-- creates an empty folder, `draft-in-the-loop`, in your computer's temporary folder, so that Claude Code reads no project files
+- looks for the program in the usual install folders, and runs it
+- creates a folder, `draft-in-the-loop`, in your computer's temporary folder, so that the program reads no project files. For Gemini CLI it holds its settings and the plugin's instructions, with your style text
 
-It never reads your sign-in. Claude Code handles that by itself. An `ANTHROPIC_API_KEY` in your environment is not passed on.
+Claude Code, Codex and OpenCode are started so that they keep no copy of the conversation. **Gemini CLI does keep one** in `.gemini/tmp` in your home folder. The plugin asks it to delete those after a day, which happens at its next start.
+
+It never reads your sign-in: the program handles that by itself. An `ANTHROPIC_API_KEY` in your environment is not passed on to Claude Code.
 
 **Inside your vault**, it saves its settings in the plugin folder and your prompts in `Draft in the Loop/prompts.sqlite`. Removing the plugin leaves your prompts there.
 
@@ -88,17 +102,18 @@ Some things are enforced by the plugin's code. Others are instructions: text tha
 | --- | --- |
 | Nothing changes in your note until you press Tab or Apply | Never invent a fact about you |
 | Suggestions only in the folders you chose | Keep your meaning, with no new claims |
-| The AI gets no tools, so text in a note cannot make it open files or run programs | Follow your writing style |
+| The AI gets no tools and none of your MCP servers, so text in a note cannot make it open files or run programs | Follow your writing style |
 | The maximum length of a suggestion | Write in the language of your text |
+| With OpenCode, nothing is sent if your chosen model is not available. It would otherwise switch to a free one from another company | |
 | A warning when a proposed change holds a number that is not in your text | |
 
 So read each change before you accept it. You are the author.
 
 ## Your account
 
-The plugin starts your own, unmodified copy of Claude Code on your computer. It offers no sign-in of its own. I found no page where Anthropic says whether a plugin like this may be used with a Claude plan, so [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance) are yours to check.
+The plugin starts your own, unmodified copy of the program on your computer. It offers no sign-in of its own. Whether you may use your account this way is between you and the company, so check its terms. Anthropic's pages do not clearly say whether a plugin like this may be used with a Claude plan, so read [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance).
 
-This is an independent project. It is not made, endorsed or supported by Anthropic or Obsidian.
+This is an independent project. It is not made, endorsed or supported by Anthropic, OpenAI, Google, OpenCode or Obsidian.
 
 ## Develop
 
@@ -106,11 +121,13 @@ There is no build step: `main.js` is the source.
 
 ```sh
 npm ci
-npm test        # text handling, settings, review and prompt library, without Claude
+npm test        # text handling, settings, review and prompt library, without an AI
 npm run lint    # Obsidian's own plugin rules
 ```
 
-On Windows, `test/run-e2e.ps1` drives real Obsidian windows with empty test vaults. It makes a few real requests to Claude, so it uses a little of your account. See [RELEASING.md](RELEASING.md) for releases.
+`node test/programs.js <folder with the programs>` runs the real programs against a pretend AI company on your computer. It checks that they get no tools, start no MCP server and send your text once, even when the user's own setup allows everything. It needs no account.
+
+On Windows, `test/run-e2e.ps1` drives real Obsidian windows with empty test vaults. It makes two real requests, so it uses a little of your account. See [RELEASING.md](RELEASING.md) for releases.
 
 ## Licence
 

@@ -33,7 +33,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const e=app.workspace.activeEditor.editor; e.focus(); e.setCursor(e.offsetToPos(e.getValue().length));`);
     await sleep(300);
   };
-  const stub = (reply) => run(`const c=P(); c.claude.calls=0; c.claude.ask=async()=>{c.claude.calls++; await sleep(50); return ${JSON.stringify(reply)};}`);
+  const stub = (reply) => run(`const c=P(); c.writer.calls=0; c.writer.ask=async()=>{c.writer.calls++; await sleep(50); return ${JSON.stringify(reply)};}`);
 
   const shot = async (name, socket) => {
     let send = cdp, other;
@@ -58,9 +58,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   check("a fresh install has no folder, so it sends nothing", (await run(`return P().status.textContent`)) === "✏️ no folder");
   await run(`P().settings.folders=["Notes/Inbox/"]; await P().save(); P().showStatus()`);
+  // The two real requests go to Claude Code, unless another program is named.
+  const { PROVIDER, PROGRAM = "", MODEL = "" } = process.env;
+  if (PROVIDER && PART !== "settings") await run(`const s=P().settings, id=${JSON.stringify(PROVIDER)}; s.provider=id; s.programs[id]=${JSON.stringify(PROGRAM)}; s.models[id]=${JSON.stringify(MODEL)}; await P().save()`);
 
   if (PART === "write") {
-    // Real Claude
+    // A real answer
     await note("Notes/Inbox/a.md", "");
     let t = Date.now();
     await type("An instruction is a request. A guardrail is");
@@ -71,7 +74,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     await key("Tab", 9);
     check("Tab writes the suggestion", (await run(TEXT)) === "An instruction is a request. A guardrail is" + ghost && !(await run(GHOST)));
-    await run(`P().claude.stop()`);
+    await run(`P().writer.stop()`);
 
     // Stubbed answers from here: behaviour only, no plan usage
     await stub("is a lock that holds.");
@@ -101,23 +104,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await note("Notes/Other/d.md", "");
     await type("A guardrail outside the Inbox is");
     await sleep(1000);
-    check("outside Notes/Inbox nothing is sent", (await run(`return P().claude.calls`)) === 0);
+    check("outside Notes/Inbox nothing is sent", (await run(`return P().writer.calls`)) === 0);
 
     await note("Notes/Inbox/e.md", "Some text that is already here is");
     await run(`await app.vault.modify(app.workspace.getActiveFile(), "Some text an agent wrote from outside is")`);
     await sleep(1000);
-    check("an agent's edit asks for nothing", (await run(`return P().claude.calls`)) === 0);
+    check("an agent's edit asks for nothing", (await run(`return P().writer.calls`)) === 0);
 
     await run(`await P().toggle()`);
     await type(" more words here is");
     await sleep(900);
-    check("off means nothing is sent", (await run(`return P().claude.calls`)) === 0 && (await run(`return P().status.textContent`)).includes("off"));
+    check("off means nothing is sent", (await run(`return P().writer.calls`)) === 0 && (await run(`return P().status.textContent`)).includes("off"));
     await run(`await P().toggle()`);
 
-    await run(`P().claude.ask=async()=>{P().claude.calls++; throw new Error("Claude plan limit reached");}`);
+    await run(`P().writer.ask=async()=>{P().writer.calls++; throw new Error("Claude plan limit reached");}`);
     await type(" and one more is"); await sleep(900);
     await type(" and another is"); await sleep(900);
-    check("a problem shows a warning and pauses", (await run(`return P().status.textContent`)).includes("⚠️") && (await run(`return P().claude.calls`)) === 1);
+    check("a problem shows a warning and pauses", (await run(`return P().status.textContent`)).includes("⚠️") && (await run(`return P().writer.calls`)) === 1);
   }
 
   if (PART === "settings") {
@@ -128,7 +131,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       window.saved=()=>P().loadData();`);
     await sleep(500);
     const names = await run(`return [...app.setting.activeTab.containerEl.querySelectorAll(".setting-item-name")].map(x=>x.textContent)`);
-    check("settings page shows every option", names.length === 9, names.join(" | "));
+    check("settings page shows every option", names.length === 10, names.join(" | "));
     // Settings open in a window of their own.
     await sleep(500);
     await shot("settings", (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === "page" && t.title.startsWith("Settings"))?.webSocketDebuggerUrl);
@@ -143,31 +146,39 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check("the new folder is saved", JSON.stringify(await run(`return (await saved()).folders`)) === '["Notes/Other/"]', await run(`return row("Folders").querySelector(".draft-in-the-loop-note").textContent`));
     await run(`await put("Longest suggestion","3"); await put("Speed or quality","haiku"); await put("Writing style","Like a pirate.")`);
     const s = await run(`return await saved()`);
-    check("length, speed and style are saved", s.maxWords === 3 && s.model === "haiku" && s.style === "Like a pirate.");
+    check("length, speed and style are saved", s.maxWords === 3 && s.models.claude === "haiku" && s.style === "Like a pirate.");
     await run(`row("Suggestions").querySelector(".checkbox-container").click()`); await sleep(200);
     check("the switch matches the pencil", (await run(`return P().status.textContent`)).includes("off"));
     await run(`row("Suggestions").querySelector(".checkbox-container").click()`); await sleep(200);
+    await run(`await put("AI program","opencode"); window.fill=async(name,value)=>{const i=row(name).querySelector("input"); i.value=value; i.dispatchEvent(new Event("change")); await new Promise(r=>setTimeout(r,150));};`);
+    check("another program changes the page", (await run(`return !!row("Model") && !!row("Path of OpenCode") && !row("Speed or quality") && row("Folders").textContent.includes("the company of the model you choose")`)) === true);
+    await run(`await fill("Model","gpt")`);
+    check("a model without its company is refused", (await run(`return row("Model").textContent.includes("company/model") && P().settings.models.opencode === ""`)) === true);
+    await run(`await fill("Model","acme/m1")`);
+    check("the page says where the text goes", (await run(`return row("AI program").textContent.includes("acme (through OpenCode)")`)) === true && (await run(`return (await saved()).models.opencode`)) === "acme/m1");
+    await run(`await put("AI program","claude")`);
+    check("the way back keeps the Claude model", (await run(`return P().settings.models.claude`)) === "haiku");
     await run(`await app.plugins.disablePlugin("draft-in-the-loop"); await app.plugins.enablePlugin("draft-in-the-loop"); app.setting.close();`);
-    check("settings survive a restart of the plugin", (await run(`return JSON.stringify([P().settings.delayMs,P().settings.folders,P().settings.maxWords,P().settings.model,P().settings.enabled])`)) === '[1500,["Notes/Other/"],3,"haiku",true]');
+    check("settings survive a restart of the plugin", (await run(`return JSON.stringify([P().settings.delayMs,P().settings.folders,P().settings.maxWords,P().settings.models.claude,P().settings.enabled])`)) === '[1500,["Notes/Other/"],3,"haiku",true]');
 
     await stub("is one two three four five.");
     await note("Notes/Other/f.md", ""); await type("The new folder now is");
     await sleep(1100);
-    check("nothing before the longer pause ends", (await run(`return P().claude.calls`)) === 0);
+    check("nothing before the longer pause ends", (await run(`return P().writer.calls`)) === 0);
     await sleep(900);
     check("the new folder works, cut at 3 words", (await run(GHOST)) === " one two three", `"${await run(GHOST)}"`);
     await note("Notes/Inbox/g.md", ""); await type("The old folder now is"); await sleep(2000);
-    check("the old folder no longer asks", (await run(`return P().claude.calls`)) === 1);
+    check("the old folder no longer asks", (await run(`return P().writer.calls`)) === 1);
     await run(`P().settings.folders=["/"]`);
     await note("Notes/h.md", ""); await type("Anywhere in the vault is"); await sleep(2000);
-    check("/ means the whole vault", (await run(`return P().claude.calls`)) === 2);
+    check("/ means the whole vault", (await run(`return P().writer.calls`)) === 2);
   }
 
   if (PART === "review") {
     // Review panel
     const PANEL = `const el=app.workspace.getLeavesOfType("draft-in-the-loop-review")[0].view.contentEl; const cards=()=>[...el.querySelectorAll(".draft-review-card")]; const press=(root,label)=>[...root.querySelectorAll("button")].find(b=>b.textContent===label).click();`;
     const review = (reply) => run(`const c=P(); c.reviewer.sent=[]; c.reviewer.ask=async(q)=>{c.reviewer.sent.push(q); await sleep(100); return ${JSON.stringify(reply)};}`);
-    const done = (ms) => waitFor(`${PANEL} return !el.parentElement.querySelector(".draft-review").textContent.includes("Claude is reading") && [...el.querySelectorAll("button")].some(b=>b.textContent==="Review")`, ms);
+    const done = (ms) => waitFor(`${PANEL} return !el.parentElement.querySelector(".draft-review").textContent.includes("is reading") && [...el.querySelectorAll("button")].some(b=>b.textContent==="Review")`, ms);
     const panel = (code) => run(`${PANEL} ${code}`);
     const start = async (ms = 5000) => { await panel(`press(el,"Review")`); await sleep(150); return done(ms); };
     const DRAFT = "---\nmood: private words\n---\nAn instruction is a request. In order to be able to understand it well, it is important that you should know that the AI usually follow it.\n\nA guardrail is a lock. The system enforce it no matter what the AI decide.\n";
@@ -185,6 +196,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const answered = await start(120000);
     const real = await panel(`return JSON.stringify({n:cards().length, text:el.querySelector("p")?.textContent, first:cards()[0]?.innerText})`);
     check("a real review gives suggestions", answered && JSON.parse(real).n > 0, `${Math.round((Date.now() - from) / 1000)} s ${real}`);
+    check("in the language of the note", / (the|is|and|to) /.test(JSON.parse(real).text || ""), JSON.parse(real).text);
     check("the note is unchanged until Apply", (await run(TEXT)) === DRAFT);
     await sleep(300);
     await shot("review");

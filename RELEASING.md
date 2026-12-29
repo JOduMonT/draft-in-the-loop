@@ -1,10 +1,10 @@
 # Releasing
 
 1. Change `version` in `manifest.json` and `package.json`, then run `npm install` to update the lock file.
-2. If `minAppVersion` changed, add a line to `versions.json`: `"<plugin version>": "<minAppVersion>"`.
+2. For the first release, or when `minAppVersion` changed, add a line to `versions.json`: `"<plugin version>": "<minAppVersion>"`.
 3. Run `npm test`, `npm run lint` and, on Windows, `test/run-e2e.ps1`.
-4. Commit and push to `main`. Wait until the **Check** workflow passes.
-5. Push a tag that is exactly the version, with no "v": `git tag 1.3.1 && git push origin 1.3.1`.
+4. Commit and push to `main`. Wait until the **Check** and **Programs** workflows pass. **Programs** installs the newest Claude Code, Codex, Gemini CLI and OpenCode, so it also fails when one of them changed.
+5. Push a tag that is exactly the version, with no "v": `git tag 1.4.1 && git push origin 1.4.1`.
 
 The **Release** workflow tests again, signs where the files come from, and publishes `main.js`, `manifest.json` and `styles.css`. To check a downloaded file: `gh attestation verify main.js --repo JOduMonT/draft-in-the-loop`.
 
@@ -24,6 +24,7 @@ Ready:
 Before submitting:
 
 - [ ] Ask Anthropic whether a public plugin may start the user's own Claude Code when it is signed in with a Claude plan. Their pages do not settle this.
+- [ ] Try Gemini CLI and OpenCode with a real account. So far they have run against a pretend AI company only.
 - [ ] Try the plugin in Obsidian on macOS and Linux, or say in the directory entry that it is tested on Windows only
 - [ ] Optional: add `getSettingDefinitions()`, so that the options show up in Obsidian's settings search. The lint shows one warning about this.
 - [ ] Check that the name is still free
