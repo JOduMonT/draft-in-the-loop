@@ -1,0 +1,81 @@
+.draft-in-the-loop-ghost {
+  color: var(--text-faint);
+  pointer-events: none;
+}
+.draft-in-the-loop-status {
+  cursor: pointer;
+}
+.draft-in-the-loop-note {
+  margin-top: var(--size-2-2);
+}
+.draft-in-the-loop-note.mod-warning {
+  color: var(--text-warning);
+}
+.draft-in-the-loop-wide textarea {
+  width: 18em;
+  min-height: 5em;
+}
+.draft-in-the-loop-prompt {
+  display: block;
+}
+.draft-in-the-loop-prompt textarea {
+  width: 100%;
+  min-height: 12em;
+  margin-top: var(--size-4-2);
+}
+.draft-review > * {
+  margin-bottom: var(--size-4-2);
+}
+.draft-review-bar,
+.draft-review-buttons {
+  display: flex;
+  gap: var(--size-4-1);
+}
+.draft-review-bar select {
+  flex: 1;
+  min-width: 0;
+}
+.draft-review-ask,
+.draft-review > .mod-cta,
+.draft-review-questions textarea {
+  width: 100%;
+  resize: vertical;
+}
+.draft-review-small {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.draft-review-card {
+  margin: var(--size-4-3) 0;
+  padding: var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+.draft-review-card.is-done {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.draft-review-text {
+  margin: var(--size-2-1) 0 var(--size-4-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.draft-review-text.is-old {
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.draft-review-text.is-old .draft-review-changed {
+  background: rgba(var(--color-red-rgb), 0.2);
+}
+.draft-review-text.is-new .draft-review-changed {
+  background: rgba(var(--color-green-rgb), 0.2);
+}
+.draft-review-why {
+  margin: 0 0 var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+.draft-review-questions label {
+  display: block;
+  margin: var(--size-4-2) 0;
+}
