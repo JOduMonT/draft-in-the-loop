@@ -5,7 +5,7 @@ An [Obsidian](https://obsidian.md) plugin for people who write their own text an
 - **While you write:** a grey suggestion finishes your sentence. Tab takes it, Esc or typing on removes it.
 - **When you are done:** a review in a side panel, with changes you accept one by one. Your note stays as it is until you press **Apply**.
 
-It runs on an AI program that is already installed and signed in on your computer: [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex/cli), [Gemini CLI](https://geminicli.com/docs) or [OpenCode](https://opencode.ai/docs).
+It runs on an AI program that is already installed and signed in on your computer: [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex/cli), [Gemini CLI](https://geminicli.com/docs) or [OpenCode](https://opencode.ai/docs). Or on a model that runs on your own computer, with no account: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
 ![A grey suggestion that finishes a sentence](docs/suggestion.png)
 
@@ -14,7 +14,9 @@ It runs on an AI program that is already installed and signed in on your compute
 ## What you need
 
 - Obsidian 1.15.1 or later, on a computer. It does not work on a phone or tablet.
-- One of these programs, installed and signed in with your own account. **The account may cost money.** The plugin is free and asks for no payment itself.
+- One of the programs below. The plugin is free and asks for no payment itself.
+
+**With an account**, installed and signed in on your computer. **The account may cost money.**
 
 | Program | Account | Your text goes to | Tested |
 | --- | --- | --- | --- |
@@ -23,7 +25,17 @@ It runs on an AI program that is already installed and signed in on your compute
 | Gemini CLI | A Gemini API key or a company account. [Personal Google accounts stopped working](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) in June 2026 | Google | With a pretend account only |
 | OpenCode | An account with the company whose model you choose | That company | With a pretend account only |
 
-"With a pretend account" means that the real program runs through the plugin's own code, against a pretend AI company on the test computer. If you use one of those two, [tell me](https://github.com/JOduMonT/draft-in-the-loop/issues) how the suggestions are.
+**On your computer**, with no account and no cost per use. The program must be running, with a model downloaded.
+
+| Program | Address it answers at | Your text goes to | Tested |
+| --- | --- | --- | --- |
+| Ollama | `http://localhost:11434` | Ollama, on your computer | With a pretend server only |
+| LM Studio | `http://localhost:1234`, once its server is turned on | LM Studio, on your computer | With a pretend server only |
+| llama.cpp | `http://127.0.0.1:9931`, where `llama-server` answers. Older versions use port 8080 | llama.cpp, on your computer | With a pretend server only |
+
+A local model is as quick and as good as your computer allows. A small one suits suggestions. Reviews ask for a structured answer, which very small models often get wrong.
+
+"With a pretend server" means that the plugin runs in Obsidian and talks to a test server that answers the way these programs do. "With a pretend account" means that the real program runs through the plugin's own code, against a pretend AI company on the test computer. If you use one of those, [tell me](https://github.com/JOduMonT/draft-in-the-loop/issues) how the suggestions are.
 
 Tested on Windows 11. macOS and Linux should work, but the plugin has not been tried in Obsidian there yet. [Tell me](https://github.com/JOduMonT/draft-in-the-loop/issues) how it goes.
 
@@ -41,7 +53,7 @@ The plugin is not in Obsidian's community directory yet.
 
 ## Use
 
-Choose your program first: Settings > Draft in the Loop > **AI program**. It starts on Claude Code. OpenCode also needs a model, written as `company/model`, the way `opencode models` lists them.
+Choose your program first: Settings > Draft in the Loop > **AI program**. It starts on Claude Code. OpenCode also needs a model, written as `company/model`, the way `opencode models` lists them. Ollama and LM Studio need the name of a model you downloaded: the settings page lists the ones they offer. llama.cpp uses the model that `llama-server` was started with.
 
 ### Suggestions
 
@@ -67,11 +79,11 @@ Six prompts are ready: full review, clarity, style, refine, titles, and a ghostw
 
 ### Settings
 
-The AI program and its model, pause length, folders, longest suggestion, your writing style in your own words, where the prompt library is stored, and the path of the program if the plugin does not find it. A small, fast model suits suggestions best.
+The AI program and its model, pause length, folders, longest suggestion, your writing style in your own words, where the prompt library is stored, and the path of the program if the plugin does not find it. For Ollama, LM Studio and llama.cpp: the address instead of the path. A small, fast model suits suggestions best.
 
 ## What is sent, and where
 
-Text goes through the program you chose to the company in the table above. That company's terms say what happens with it, for example [Anthropic's data usage page](https://code.claude.com/docs/en/data-usage).
+Text goes through the program you chose to the company in the table above. With Ollama, LM Studio or llama.cpp, it goes to that program at the address in the settings: your own computer, unless you give another computer's address. That company's terms say what happens with it, for example [Anthropic's data usage page](https://code.claude.com/docs/en/data-usage).
 
 | | Suggestions | Review |
 | --- | --- | --- |
@@ -80,12 +92,12 @@ Text goes through the program you chose to the company in the table above. That 
 
 - **Not sent:** other notes, and the properties at the top of a note (unless you select them for a review).
 - **No telemetry:** the plugin collects nothing about you and contacts no other service. The programs may contact their own makers, for example to look for updates.
-- **Usage:** each suggestion and review counts toward the limits of your plan, or is billed to your pay-per-use account. A longer pause uses less. On a plan, the plugin stops when Claude Code reports that paid extra usage has started, or Codex that the plan is used up and paid credits are next.
+- **Usage:** with a local model, nothing is counted or billed. With an account, each suggestion and review counts toward the limits of your plan, or is billed to your pay-per-use account. A longer pause uses less. On a plan, the plugin stops when Claude Code reports that paid extra usage has started, or Codex that the plan is used up and paid credits are next.
 - **Your own instructions:** Gemini CLI also sends your personal `GEMINI.md`, and OpenCode your personal `AGENTS.md`, if you have one. They have no switch for that. Claude Code and Codex do not send yours.
 
 **Outside your vault**, the plugin:
 
-- looks for the program in the usual install folders, and runs it
+- looks for the program in the usual install folders, and runs it. Ollama, LM Studio and llama.cpp are not started by the plugin: it only sends requests to their address
 - creates a folder, `draft-in-the-loop`, in your computer's temporary folder, so that the program reads no project files. For Gemini CLI it holds its settings and the plugin's instructions, with your style text
 
 Claude Code, Codex and OpenCode are started so that they keep no copy of the conversation. **Gemini CLI does keep one** in `.gemini/tmp` in your home folder. The plugin asks it to delete those after a day, which happens at its next start.
@@ -113,7 +125,7 @@ So read each change before you accept it. You are the author.
 
 The plugin starts your own, unmodified copy of the program on your computer. It offers no sign-in of its own. Whether you may use your account this way is between you and the company, so check its terms. Anthropic's pages do not clearly say whether a plugin like this may be used with a Claude plan, so read [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance).
 
-This is an independent project. It is not made, endorsed or supported by Anthropic, OpenAI, Google, OpenCode or Obsidian.
+This is an independent project. It is not made, endorsed or supported by Anthropic, OpenAI, Google, OpenCode, Ollama, LM Studio, llama.cpp or Obsidian.
 
 ## Develop
 
@@ -121,13 +133,13 @@ There is no build step: `main.js` is the source.
 
 ```sh
 npm ci
-npm test        # text handling, settings, review and prompt library, without an AI
+npm test        # text handling, settings, review, prompt library, and the local models against a pretend server
 npm run lint    # Obsidian's own plugin rules
 ```
 
 `node test/programs.js <folder with the programs>` runs the real programs against a pretend AI company on your computer. It checks that they get no tools, start no MCP server and send your text once, even when the user's own setup allows everything. It needs no account.
 
-On Windows, `test/run-e2e.ps1` drives real Obsidian windows with empty test vaults. It makes two real requests, so it uses a little of your account. See [RELEASING.md](RELEASING.md) for releases.
+On Windows, `test/run-e2e.ps1` drives real Obsidian windows with empty test vaults. It makes two real requests, so it uses a little of your account. For a local model: set `PROVIDER` (`ollama`, `lmstudio` or `llamacpp`), `MODEL` and `ADDRESS` first. See [RELEASING.md](RELEASING.md) for releases.
 
 ## Licence
 

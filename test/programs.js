@@ -168,4 +168,4 @@ async function check(id) {
   return result;
 }
 
-void Promise.all((chosen.length ? chosen : Object.keys(PROGRAMS)).map(check)).then((all) => { console.log(JSON.stringify(all, null, 2)); process.exit(all.some((r) => r.error) ? 1 : 0); });
+void Promise.all((chosen.length ? chosen : Object.keys(PROGRAMS).filter((id) => !PROGRAMS[id].local)).map(check)).then((all) => { console.log(JSON.stringify(all, null, 2)); process.exit(all.some((r) => r.error) ? 1 : 0); });

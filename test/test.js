@@ -6,13 +6,15 @@ globalThis.window = globalThis; // Obsidian has a window, Node does not
 const Module = require("module");
 const load = Module._load;
 const stub = {
-  obsidian: { Plugin: class {}, Notice: class {}, PluginSettingTab: class {}, Setting: class {}, ItemView: class {}, MarkdownView: class {}, Modal: class {}, setIcon() {}, editorInfoField: {} },
+  obsidian: { Plugin: class {}, Notice: class {}, PluginSettingTab: class {}, Setting: class {}, ItemView: class {}, MarkdownView: class {}, Modal: class {}, setIcon() {}, editorInfoField: {},
+    // Obsidian's own fetch, which also works without CORS
+    async requestUrl({ url, method = "GET", contentType, body }) { const r = await fetch(url, { method, headers: contentType ? { "content-type": contentType } : {}, body }); return { status: r.status, text: await r.text() }; } },
   "@codemirror/state": { StateField: { define: () => ({}) }, StateEffect: { define: () => ({}) }, Prec: {} },
   "@codemirror/view": { EditorView: {}, Decoration: {}, WidgetType: class {}, keymap: {}, ViewPlugin: {} },
   "@codemirror/commands": { isolateHistory: {} },
 };
 Module._load = (name, ...rest) => stub[name] || load(name, ...rest);
-const { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, plainError, findProgram, sentTo, systemPrompt, Assistant, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS } = require("../main.js").test;
+const { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS } = require("../main.js").test;
 
 const at = (text) => [text.replace("|", ""), text.indexOf("|")];
 const yes = (t) => assert.equal(canSuggest(...at(t)), true, t);
@@ -73,6 +75,12 @@ assert.deepEqual(["a.sqlite", "/Tools\\lib/a.sqlite", "../a.sqlite", "x/../a.sql
 assert.deepEqual(readSettings({ provider: "opencode", models: { opencode: "a/b" } }).models, { ...DEFAULTS.models, opencode: "a/b" });
 assert.deepEqual([["gpt-5.5", "codex"], ["", "codex"], ["--x", "codex"], ["a b", "gemini"], ["gpt", "opencode"], ["ollama/qwen3:8b", "opencode"], ["", "claude"]].map((x) => parseModel(...x)), ["gpt-5.5", "", null, null, null, "ollama/qwen3:8b", null]);
 assert.deepEqual(["claude", "codex", "gemini", "opencode"].map((provider) => sentTo({ provider, models: { opencode: "acme/m1" } })), ["Anthropic", "OpenAI", "Google", "acme (through OpenCode)"]);
+assert.deepEqual(["http://localhost:11434", " http://127.0.0.1:1234/v1/ ", "https://box.lan:8080/", "localhost:11434", "ftp://x", "http://a:b@x", "http://x/?q=1", "", null].map(parseAddress), ["http://localhost:11434", "http://127.0.0.1:1234", "https://box.lan:8080", null, null, null, null, null, null]);
+assert.deepEqual(readSettings({ addresses: { ollama: "http://127.0.0.1:9/v1", lmstudio: "nope" } }).addresses, { ...DEFAULTS.addresses, ollama: "http://127.0.0.1:9" });
+assert.deepEqual(readSettings({ addresses: 5, programs: { ollama: "x" } }), DEFAULTS);
+assert.deepEqual(["ollama", "lmstudio", "llamacpp"].map((provider) => sentTo({ provider, addresses: { ollama: "http://[::1]:11434", lmstudio: "http://box.lan:1234", llamacpp: "http://127.0.0.1:9931" } })), ["Ollama on this computer", "LM Studio at box.lan:1234", "llama.cpp on this computer"]);
+assert.deepEqual(autocompleteConfig({ ...DEFAULTS, provider: "ollama", models: { ...DEFAULTS.models, ollama: "qwen3:8b" } }).address, "http://localhost:11434");
+assert.equal(autocompleteConfig({ ...DEFAULTS, provider: "lmstudio" }).program, undefined);
 assert.equal(findProgram("claude", "/not/there/claude"), null);
 assert.equal(plainError({ message: JSON.stringify({ error: { message: JSON.stringify({ error: { message: "Key not valid" } }) } }) }), "Key not valid");
 assert.deepEqual([plainError({ message: "Plain" }), plainError(null), plainError({ message: "x".repeat(300) }).length], ["Plain", "Unknown problem", 201]);
@@ -127,6 +135,72 @@ try {
     console.log("programs: pass");
   }
 } finally { fs.rmSync(dir, { recursive: true }); }
+
+// Ollama and LM Studio, against a pretend server that answers like them
+void (async () => {
+  const asked = [];
+  const server = require("http").createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const reply = (status, data) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
+      if (req.method === "GET" && req.url === "/v1/models") return reply(200, { object: "list", data: [{ id: "small" }, { id: "think" }] });
+      if (req.method !== "POST" || req.url !== "/v1/chat/completions") return reply(404, { error: "not found" });
+      const r = JSON.parse(body);
+      asked.push(r);
+      const say = (content) => reply(200, { choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }] });
+      if (r.model === "missing") return reply(404, { error: { message: `model "missing" not found, try pulling it first`, type: "api_error" } });
+      if (r.model === "think") return say("<think>The user wants an ending.\nMaybe this.</think>\nfor a while.");
+      if (r.model === "slow") return setTimeout(() => say("too late"), 1500);
+      say(r.response_format ? JSON.stringify({ summary: "Fine.", items: [] }) : "for a while.");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const closed = require("net").createServer();
+  await new Promise((r) => closed.listen(0, "127.0.0.1", r));
+  const nobody = `http://127.0.0.1:${closed.address().port}`;
+  await new Promise((r) => closed.close(r)); // nothing answers there now
+  const settings = (provider, model, at = address) => ({ ...DEFAULTS, provider, models: { ...DEFAULTS.models, [provider]: model }, addresses: { ...DEFAULTS.addresses, [provider]: at } });
+  const failure = (promise) => promise.then(() => "no error", (e) => e.message);
+  try {
+    const prompt = buildPrompt("I have been using AI", 20, 1500, 300);
+    const writer = new Assistant(() => ({ ...autocompleteConfig(settings("ollama", "small")), folder: "test" }));
+    assert.equal(await writer.ask(prompt), "for a while.");
+    const r = asked.at(-1);
+    assert.deepEqual(Object.keys(r).sort(), ["messages", "model", "reasoning_effort", "stream"]);
+    assert.equal(r.tools, undefined); // never any tools
+    assert.deepEqual([r.model, r.stream, r.reasoning_effort, r.messages.length, r.messages[0].role, r.messages[1].role], ["small", false, "none", 2, "system", "user"]);
+    assert.ok(r.messages[0].content.includes(systemPrompt(DEFAULTS)), "the system prompt is kept");
+    assert.equal(r.messages[1].content, prompt); // the text is sent once
+    assert.equal(asked.filter((x) => JSON.stringify(x).includes("I have been using AI")).length, 1);
+
+    const reviewer = new Assistant(() => ({ ...reviewConfig(settings("lmstudio", "small")), folder: "test" }));
+    assert.deepEqual(JSON.parse(await reviewer.ask("TEXT")), { summary: "Fine.", items: [] });
+    const v = asked.at(-1);
+    assert.deepEqual([v.reasoning_effort, v.response_format.type, v.response_format.json_schema.strict, v.tools], ["low", "json_schema", true, undefined]);
+    assert.deepEqual(v.response_format.json_schema.schema, reviewConfig(DEFAULTS).schema);
+
+    const one = (model, at, change = {}) => new Assistant(() => ({ ...autocompleteConfig(settings("ollama", model, at)), folder: "test", ...change }));
+    assert.equal(await one("think").ask("x"), "\nfor a while."); // the model's thinking is not a suggestion
+    assert.equal(cleanSuggestion("\nfor a while.", "I use AI "), "for a while.");
+    assert.equal(await failure(one("").ask("x")), "Choose a model for Ollama in the settings.");
+    const llama = new Assistant(() => ({ ...autocompleteConfig(settings("llamacpp", "")), folder: "test" }));
+    assert.equal(await llama.ask("x"), "for a while."); // llama-server needs no model name
+    assert.deepEqual([asked.at(-1).model, asked.at(-1).tools, asked.at(-1).reasoning_effort], [undefined, undefined, "none"]);
+    assert.equal(await failure(one("missing").ask("x")), 'Ollama: model "missing" not found, try pulling it first');
+    assert.equal(await failure(one("small", nobody).ask("x")), `Ollama is not answering at ${nobody}. Start it, or check the address in the settings.`);
+    assert.equal(await failure(one("slow", address, { timeoutMs: 300 }).ask("x")), "Ollama took too long");
+    const stopped = one("slow");
+    const late = failure(stopped.ask("x"));
+    stopped.stop();
+    assert.equal(await late, "Stopped"); // a late answer is dropped
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.deepEqual(await localModels(address), ["small", "think"]);
+    assert.notEqual(await failure(localModels(nobody)), "no error"); // the settings page then says it is not answering
+    console.log("local models: pass");
+  } catch (e) { console.error(e); process.exitCode = 1; } finally { server.close(); }
+})();
 
 if (process.argv[2] === "live") (async () => {
   const claude = new Assistant(() => ({ folder: "test", ...autocompleteConfig({ ...DEFAULTS, models: { ...DEFAULTS.models, claude: process.argv[3] || DEFAULTS.models.claude } }) }));

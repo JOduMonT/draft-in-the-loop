@@ -1,8 +1,9 @@
 // Grey inline suggestions while you write: Tab accepts, Esc dismisses.
 // A side panel reviews a note on demand: nothing changes until Apply is pressed.
-// Talks only to an AI program installed on this computer (Claude Code, Codex, Gemini CLI or OpenCode), with its own sign-in.
+// Talks only to an AI program installed on this computer (Claude Code, Codex, Gemini CLI or OpenCode), with its own sign-in,
+// or to a model that runs on this computer in Ollama, LM Studio or llama.cpp.
 // It gets no tools and no MCP servers here, so note text can never make it act.
-const { Plugin, Notice, PluginSettingTab, Setting, ItemView, MarkdownView, Modal, setIcon, editorInfoField } = require("obsidian");
+const { Plugin, Notice, PluginSettingTab, Setting, ItemView, MarkdownView, Modal, setIcon, editorInfoField, requestUrl } = require("obsidian");
 const { StateField, StateEffect, Prec } = require("@codemirror/state");
 const { EditorView, Decoration, WidgetType, keymap, ViewPlugin } = require("@codemirror/view");
 const { isolateHistory } = require("@codemirror/commands");
@@ -17,8 +18,9 @@ const DEFAULTS = {
   delayMs: 500,              // pause in typing before asking
   folders: [],               // suggestions only in these folders and their subfolders, "/" is the whole vault. Empty: nothing is sent.
   provider: "claude",        // which program answers, see PROGRAMS
-  models: { claude: "sonnet", codex: "", gemini: "flash", opencode: "" }, // empty: the program's own choice. "sonnet" gives clearly better endings than "haiku", which is about twice as fast
+  models: { claude: "sonnet", codex: "", gemini: "flash", opencode: "", ollama: "", lmstudio: "", llamacpp: "" }, // empty: the program's own choice. "sonnet" gives clearly better endings than "haiku", which is about twice as fast
   programs: { claude: "", codex: "", gemini: "", opencode: "" }, // paths, empty: look in the usual places
+  addresses: { ollama: "http://localhost:11434", lmstudio: "http://localhost:1234", llamacpp: "http://127.0.0.1:9931" }, // where the local model answers
   maxWords: 15,
   style: "",                 // empty: match the text
   library: "Draft in the Loop/prompts.sqlite", // in the vault, so it survives a removal of the plugin
@@ -32,6 +34,7 @@ const MIN_LINE_CHARS = 8;    // no suggestion on a nearly empty line
 const MAX_TURNS = 10;        // a fresh start after this many, so old text does not pile up
 const IDLE_MS = 5 * 60000;   // stop the program when nobody writes
 const TIMEOUT_MS = 10000;
+const LOCAL_TIMEOUT_MS = 60000; // a local model may first need to load
 const REVIEW_TIMEOUT_MS = 180000;
 const REVIEW_MAX_CHARS = 60000;
 const PAUSE_MS = 60000;      // wait after a problem, for example a reached plan limit
@@ -84,8 +87,8 @@ const REVIEW_SCHEMA = {
   additionalProperties: false,
 };
 
-const programConfig = (s) => ({ provider: s.provider, program: s.programs[s.provider], model: s.models[s.provider] });
-const autocompleteConfig = (s) => ({ ...programConfig(s), effort: "low", system: systemPrompt(s), timeoutMs: TIMEOUT_MS });
+const programConfig = (s) => ({ provider: s.provider, model: s.models[s.provider], ...(PROGRAMS[s.provider].local ? { address: s.addresses[s.provider] } : { program: s.programs[s.provider] }) });
+const autocompleteConfig = (s) => ({ ...programConfig(s), effort: "low", system: systemPrompt(s), timeoutMs: PROGRAMS[s.provider].local ? LOCAL_TIMEOUT_MS : TIMEOUT_MS });
 const reviewConfig = (s) => ({ ...programConfig(s), ...(s.provider === "claude" ? { model: "sonnet" } : {}), effort: "medium", system: reviewPrompt(s), timeoutMs: REVIEW_TIMEOUT_MS, schema: REVIEW_SCHEMA });
 
 // The library starts with these. After that, the SQLite file is the only source.
@@ -129,6 +132,17 @@ function parseModel(text, provider) {
   return /^[a-z0-9][\w.:/@+-]*$/i.test(model) && (provider !== "opencode" || /^[^/]+\/./.test(model)) ? model : null;
 }
 
+// The address of a local model server, without /v1, or null.
+function parseAddress(text) {
+  const address = String(text ?? "").trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+  try {
+    const url = new URL(address);
+    return /^https?:$/.test(url.protocol) && !url.username && !url.password && !url.search && !url.hash ? address : null;
+  } catch { return null; }
+}
+
+const onThisComputer = (address) => { try { return /^(localhost|127(\.\d+){3}|\[::1\])$/i.test(new URL(address).hostname); } catch { return false; } };
+
 // A damaged settings file falls back to the defaults, one setting at a time.
 function readSettings(saved) {
   const s = Object.assign({}, DEFAULTS, saved);
@@ -137,9 +151,10 @@ function readSettings(saved) {
   s.maxWords = parseNumber(s.maxWords, WORDS) ?? DEFAULTS.maxWords;
   if (!Object.hasOwn(PROGRAMS, s.provider)) s.provider = DEFAULTS.provider;
   const given = (group, id) => (s[group] && typeof s[group][id] === "string" ? s[group][id] : DEFAULTS[group][id]);
-  const each = (value) => Object.fromEntries(Object.keys(PROGRAMS).map((id) => [id, value(id)]));
+  const each = (value, ids = Object.keys(PROGRAMS)) => Object.fromEntries(ids.map((id) => [id, value(id)]));
   s.models = each((id) => parseModel(given("models", id), id) ?? DEFAULTS.models[id]);
-  s.programs = each((id) => given("programs", id));
+  s.programs = each((id) => given("programs", id), Object.keys(DEFAULTS.programs));
+  s.addresses = each((id) => parseAddress(given("addresses", id)) || DEFAULTS.addresses[id], Object.keys(DEFAULTS.addresses));
   if (typeof s.style !== "string") s.style = DEFAULTS.style;
   s.library = parseLibrary(s.library) || DEFAULTS.library;
   s.folders = Array.isArray(s.folders) ? parseFolders(s.folders.filter((f) => typeof f === "string").join("\n")) : DEFAULTS.folders;
@@ -312,10 +327,16 @@ const PROGRAMS = {
   codex: { name: "Codex", sentTo: "OpenAI", command: "codex", launch: launchCodex, talk: talkCodex },
   gemini: { name: "Gemini CLI", sentTo: "Google", command: "gemini", launch: launchGemini, talk: talkAcp, note: " Gemini CLI no longer accepts a personal Google account: use an API key or a company account." },
   opencode: { name: "OpenCode", command: "opencode", launch: launchOpenCode, talk: talkAcp },
+  // These answer over HTTP, with no sign-in. Nothing is started: the user runs them.
+  ollama: { name: "Ollama", local: true, list: "ollama list" },
+  lmstudio: { name: "LM Studio", local: true, list: "lms ls" },
+  llamacpp: { name: "llama.cpp", local: true, oneModel: true }, // llama-server answers with the model it was started with
 };
 
 // OpenCode works with many companies: the first part of the model name says which one.
-function sentTo({ provider, models }) {
+function sentTo({ provider, models, addresses }) {
+  const { name, local } = PROGRAMS[provider];
+  if (local) return onThisComputer(addresses[provider]) ? `${name} on this computer` : `${name} at ${new URL(addresses[provider]).host}`;
   return PROGRAMS[provider].sentTo || (models[provider] ? `${models[provider].split("/")[0]} (through OpenCode)` : "the company of the model you choose");
 }
 
@@ -527,6 +548,41 @@ function talkAcp({ send, fail, config, folder }) {
   };
 }
 
+// ---------- A model in Ollama or LM Studio, through the OpenAI-style API they share ----------
+
+// Some models think out loud first. Only the answer counts.
+const withoutThinking = (text) => text.replace(/<think>[\s\S]*?(<\/think>|$)/g, "");
+
+async function askLocal(config, prompt) {
+  const { name } = PROGRAMS[config.provider];
+  if (!config.model && !PROGRAMS[config.provider].oneModel) throw new Error(`Choose a model for ${name} in the settings.`);
+  const body = {
+    ...(config.model ? { model: config.model } : {}), stream: false,
+    messages: [{ role: "system", content: plainSystem(config) }, { role: "user", content: prompt }],
+    reasoning_effort: config.effort === "low" ? "none" : "low", // no tools are offered, so the model can only answer
+    ...(config.schema ? { response_format: { type: "json_schema", json_schema: { name: "review", strict: true, schema: config.schema } } } : {}),
+  };
+  let answer;
+  try {
+    answer = await requestUrl({ url: `${config.address}/v1/chat/completions`, method: "POST", contentType: "application/json", body: JSON.stringify(body), throw: false });
+  } catch {
+    throw new Error(`${name} is not answering at ${config.address}. Start it, or check the address in the settings.`);
+  }
+  let data = null;
+  try { data = JSON.parse(answer.text); } catch { /* not JSON */ }
+  if (answer.status !== 200) throw new Error(`${name}: ${plainError({ message: (data && data.error && (data.error.message || data.error)) || answer.text || `error ${answer.status}` })}`);
+  const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  if (typeof text !== "string") throw new Error(`${name} gave no answer`);
+  return withoutThinking(text);
+}
+
+// The models that the server offers, for the settings page.
+async function localModels(address) {
+  const answer = await requestUrl({ url: `${address}/v1/models`, throw: false });
+  if (answer.status !== 200) throw new Error(String(answer.status));
+  return JSON.parse(answer.text).data.map((m) => m.id).filter((id) => typeof id === "string");
+}
+
 class Assistant {
   // config() gives { provider, program, model, effort, system, timeoutMs, schema, folder }. It is read at each question, so a change on the settings page counts from the next one.
   constructor(config) {
@@ -599,6 +655,7 @@ class Assistant {
 
   // One question at a time; the caller waits for the answer before the next one.
   async ask(prompt) {
+    if (PROGRAMS[this.config().provider].local) return this.askLocal(prompt);
     if (this.child && (this.turns >= MAX_TURNS || this.startedWith !== this.signature())) this.stop();
     if (!this.child) await this.start();
     this.turns++;
@@ -613,7 +670,18 @@ class Assistant {
     });
   }
 
+  askLocal(prompt) {
+    if (this.child || this.starting) this.stop(); // the program chosen before
+    const config = this.config();
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => { this.local = null; reject(new Error(`${PROGRAMS[config.provider].name} took too long`)); }, config.timeoutMs);
+      const mine = this.local = { reject: (e) => { window.clearTimeout(timer); reject(e instanceof Error ? e : new Error(String(e))); } };
+      askLocal(config, prompt).then((text) => { if (this.local === mine) { this.local = null; window.clearTimeout(timer); resolve(text); } }, (e) => { if (this.local === mine) { this.local = null; mine.reject(e); } });
+    });
+  }
+
   stop() {
+    if (this.local) { this.local.reject(new Error("Stopped")); this.local = null; }
     window.clearTimeout(this.idle);
     this.starting = null;
     const child = this.child;
@@ -941,7 +1009,9 @@ class DraftSettings extends PluginSettingTab {
 
     const program = PROGRAMS[s.provider];
 
-    new Setting(el).setName("AI program").setDesc(`Must be installed and signed in on this computer. Your text goes to ${sentTo(s)}.${program.note || ""}`)
+    new Setting(el).setName("AI program").setDesc(program.local
+      ? `${program.name} must be running, with a model downloaded. Your text goes to ${sentTo(s)}${onThisComputer(s.addresses[s.provider]) ? ", and no further" : ""}. No account is needed.`
+      : `Must be installed and signed in on this computer. Your text goes to ${sentTo(s)}.${program.note || ""}`)
       .addDropdown((c) => c.addOptions(Object.fromEntries(Object.entries(PROGRAMS).map(([id, p]) => [id, p.name]))).setValue(s.provider)
         .onChange(async (id) => { s.provider = id; await plugin.save(); this.draw(); }));
 
@@ -966,6 +1036,13 @@ class DraftSettings extends PluginSettingTab {
     if (s.provider === "claude") {
       new Setting(el).setName("Speed or quality").setDesc("For suggestions. Reviews use Sonnet.")
         .addDropdown((c) => c.addOptions(MODELS).setValue(s.models.claude).onChange(async (v) => { s.models.claude = v; await plugin.save(); }));
+    } else if (program.local) {
+      const model = this.path(el, "Model", program.oneModel ? "Leave empty for the model that llama-server runs. Needed only when it offers several." : `Needed: a model you downloaded, as "${program.list}" lists it. A small one is quicker for suggestions.`,
+        s.models, s.provider, (text) => parseModel(text, s.provider), "This is not a model name.", true);
+      const found = model.descEl.createDiv({ cls: "draft-in-the-loop-note", text: `Asking ${program.name} for its models...` });
+      localModels(s.addresses[s.provider]).then(
+        (ids) => found.setText(ids.length ? `Available: ${ids.join(", ")}` : "No model downloaded yet."),
+        () => { found.addClass("mod-warning"); found.setText(`${program.name} is not answering at ${s.addresses[s.provider]}.`); });
     } else {
       this.path(el, "Model", s.provider === "opencode" ? "Needed: the company and the model, as \"opencode models\" lists them. Your text goes to that company." : `A fast model suits suggestions. Leave empty for ${program.name}'s own choice.`,
         s.models, s.provider, (text) => parseModel(text, s.provider), s.provider === "opencode" ? "Use the form company/model." : "This is not a model name.", true);
@@ -982,6 +1059,11 @@ class DraftSettings extends PluginSettingTab {
       .addButton((c) => c.setButtonText("Open the panel").onClick(() => { this.app.setting.close(); plugin.openReview(); }));
 
     this.path(el, "Prompt library file", "In this vault. A new path starts a new library: move the old file there first to keep your prompts.", s, "library", parseLibrary, "Use a path inside the vault that ends in .sqlite.");
+    if (program.local) {
+      this.path(el, `Address of ${program.name}`, `Leave it as it is, unless you changed it in ${program.name}. Another computer's address sends your text there.`,
+        s.addresses, s.provider, parseAddress, `Use an address such as ${DEFAULTS.addresses[s.provider]}.`, true);
+      return;
+    }
     this.path(el, `Path of ${program.name}`, `Leave empty to find it by itself. Otherwise the full path, for example the one that "${process.platform === "win32" ? "where" : "which"} ${program.command}" shows.`, s.programs, s.provider,
       (text) => { const file = text.trim().replace(/^"|"$/g, ""); return !file || findProgram(program.command, file) ? file : null; }, "There is no such program on this computer.");
   }
@@ -1001,6 +1083,7 @@ class DraftSettings extends PluginSettingTab {
         if (again) this.draw(); // other rows say where the text goes
       });
     });
+    return setting;
   }
 
   // Saves only a number within the limits, and says so when it is not.
@@ -1132,4 +1215,4 @@ module.exports = class DraftInTheLoop extends Plugin {
   }
 };
 
-module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS };
+module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, readReview, Library, READY_PROMPTS };

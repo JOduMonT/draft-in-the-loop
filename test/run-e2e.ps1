@@ -1,5 +1,6 @@
 ﻿# Windows only. Drives real Obsidian windows, each with a fresh profile and vault, and asks for two real answers.
 # They come from Claude Code. For another program: $env:PROVIDER = 'codex', and $env:PROGRAM and $env:MODEL if needed.
+# For Ollama, LM Studio or llama.cpp: $env:PROVIDER = 'ollama', 'lmstudio' or 'llamacpp', $env:MODEL, and $env:ADDRESS if it is not the usual one.
 # run-e2e.ps1, or run-e2e.ps1 review, or run-e2e.ps1 -Source <folder with main.js, styles.css and manifest.json>
 param([string[]]$Parts = @('write', 'settings', 'review'), [string]$Source = (Split-Path $PSScriptRoot))
 $root = "$env:TEMP\draft-in-the-loop-e2e\run"

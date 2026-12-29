@@ -59,8 +59,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("a fresh install has no folder, so it sends nothing", (await run(`return P().status.textContent`)) === "✏️ no folder");
   await run(`P().settings.folders=["Notes/Inbox/"]; await P().save(); P().showStatus()`);
   // The two real requests go to Claude Code, unless another program is named.
-  const { PROVIDER, PROGRAM = "", MODEL = "" } = process.env;
-  if (PROVIDER && PART !== "settings") await run(`const s=P().settings, id=${JSON.stringify(PROVIDER)}; s.provider=id; s.programs[id]=${JSON.stringify(PROGRAM)}; s.models[id]=${JSON.stringify(MODEL)}; await P().save()`);
+  // ADDRESS is where Ollama or LM Studio answers.
+  const { PROVIDER, PROGRAM = "", MODEL = "", ADDRESS = "" } = process.env;
+  if (PROVIDER && PART !== "settings") await run(`const s=P().settings, id=${JSON.stringify(PROVIDER)}; s.provider=id; if(s.addresses[id]){ if(${JSON.stringify(ADDRESS)}) s.addresses[id]=${JSON.stringify(ADDRESS)}; } else s.programs[id]=${JSON.stringify(PROGRAM)}; s.models[id]=${JSON.stringify(MODEL)}; await P().save()`);
 
   if (PART === "write") {
     // A real answer
@@ -156,6 +157,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check("a model without its company is refused", (await run(`return row("Model").textContent.includes("company/model") && P().settings.models.opencode === ""`)) === true);
     await run(`await fill("Model","acme/m1")`);
     check("the page says where the text goes", (await run(`return row("AI program").textContent.includes("acme (through OpenCode)")`)) === true && (await run(`return (await saved()).models.opencode`)) === "acme/m1");
+    await run(`await put("AI program","ollama")`); await sleep(500);
+    check("a local model says the text stays here", (await run(`return !!row("Address of Ollama") && !row("Path of Ollama") && row("AI program").textContent.includes("Ollama on this computer, and no further") && row("Folders").textContent.includes("sent to Ollama on this computer")`)) === true);
+    const modelText = await waitFor(`const t=row("Model").textContent; return !t.includes("Asking Ollama") && t`, 10000) || "";
+    check("the page says whether Ollama answers", ["Ollama is not answering at http://localhost:11434", "Available: ", "No model downloaded yet"].some((t) => modelText.includes(t)), modelText);
+    await run(`await fill("Address of Ollama","localhost:11434")`);
+    check("an address without http is refused", (await run(`return row("Address of Ollama").textContent.includes("such as http://") && P().settings.addresses.ollama === "http://localhost:11434"`)) === true);
+    await run(`await fill("Address of Ollama","http://192.168.1.20:11434/v1/")`);
+    check("another computer's address is saved, and the page says so", (await run(`return (await saved()).addresses.ollama === "http://192.168.1.20:11434" && row("AI program").textContent.includes("Ollama at 192.168.1.20:11434")`)) === true);
+    await run(`await fill("Address of Ollama","http://localhost:11434"); await fill("Model","qwen3:1.7b")`);
+    check("the Ollama model is saved", (await run(`return (await saved()).models.ollama`)) === "qwen3:1.7b");
     await run(`await put("AI program","claude")`);
     check("the way back keeps the Claude model", (await run(`return P().settings.models.claude`)) === "haiku");
     await run(`await app.plugins.disablePlugin("draft-in-the-loop"); await app.plugins.enablePlugin("draft-in-the-loop"); app.setting.close();`);
