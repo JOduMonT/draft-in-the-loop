@@ -25,7 +25,7 @@ Ready:
 - [x] A release whose tag is the manifest version, with the three files attached
 - [x] The README says which account, costs, network use and outside files are involved
 - [x] No telemetry, no self-update, no obfuscated code
-- [x] Obsidian's lint rules pass with no errors
+- [x] Obsidian's lint rules pass with no errors and no warnings, and the options show up in Obsidian's settings search
 
 Before submitting:
 
@@ -33,7 +33,6 @@ Before submitting:
 - [ ] Try Gemini CLI and OpenCode with a real account. So far they have run against a pretend AI company only.
 - [ ] Try Ollama, LM Studio and llama.cpp with a real model. So far they have answered through a pretend server only.
 - [ ] Try the plugin in Obsidian on macOS and Linux, or say in the directory entry that it is tested on Windows only
-- [ ] Optional: add `getSettingDefinitions()`, so that the options show up in Obsidian's settings search. The lint shows one warning about this.
 - [ ] Check that the name is still free
 
 To submit: sign in at [community.obsidian.md](https://community.obsidian.md) with an Obsidian account, connect GitHub, choose Plugins > New plugin, and give the address of this repository.

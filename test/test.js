@@ -6,7 +6,7 @@ globalThis.window = globalThis; // Obsidian has a window, Node does not
 const Module = require("module");
 const load = Module._load;
 const stub = {
-  obsidian: { Plugin: class {}, Notice: class {}, PluginSettingTab: class {}, Setting: class {}, ItemView: class {}, MarkdownView: class {}, Modal: class {}, setIcon() {}, editorInfoField: {},
+  obsidian: { Plugin: class {}, Notice: class {}, PluginSettingTab: class {}, Setting: class {}, FileSystemAdapter: class {}, ItemView: class {}, MarkdownView: class {}, Modal: class {}, setIcon() {}, editorInfoField: {},
     // Obsidian's own fetch, which also works without CORS
     async requestUrl({ url, method = "GET", contentType, body }) { const r = await fetch(url, { method, headers: contentType ? { "content-type": contentType } : {}, body }); return { status: r.status, text: await r.text() }; } },
   "@codemirror/state": { StateField: { define: () => ({}) }, StateEffect: { define: () => ({}) }, Prec: {} },

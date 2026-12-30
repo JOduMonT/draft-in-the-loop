@@ -133,10 +133,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(500);
     const names = await run(`return [...app.setting.activeTab.containerEl.querySelectorAll(".setting-item-name")].map(x=>x.textContent)`);
     check("settings page shows every option", names.length === 10, names.join(" | "));
+    const searchable = await run(`return app.setting.activeTab.settingItems.map((x) => x.name)`);
+    check("every option shows in Obsidian's settings search", JSON.stringify(searchable) === JSON.stringify(names), searchable.join(" | "));
     // Settings open in a window of their own.
     await sleep(500);
     await shot("settings", (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === "page" && t.title.startsWith("Settings"))?.webSocketDebuggerUrl);
 
+    await run(`row("Review and prompt library").querySelector("button").click()`); await sleep(500);
+    check("the settings button opens the review panel", (await run(`return app.workspace.getLeavesOfType("draft-in-the-loop-review").length`)) === 1);
+    await run(`app.workspace.detachLeavesOfType("draft-in-the-loop-review")`);
     await run(`await put("Pause before a suggestion","50")`);
     check("a pause that is too short is refused, with a message", (await run(`return P().settings.delayMs`)) === 500 && /200 to 10000/.test(await run(`return row("Pause before a suggestion").textContent`)));
     await run(`await put("Pause before a suggestion","1500")`);
@@ -318,6 +323,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await run(`${modal} click("Delete")`); const asked = await run(`return P().library.all().length`);
     await run(`${modal} click("Delete for good?")`); await sleep(200);
     check("Delete asks once more, then deletes", asked === 7 && (await run(`return P().library.all().length`)) === 6);
+    await run(`app.workspace.detachLeavesOfType("draft-in-the-loop-review")`); await sleep(200);
+    check("the panel closes after a review", (await run(`return app.workspace.getLeavesOfType("draft-in-the-loop-review").length`)) === 0);
   }
 
   await run(`await app.plugins.disablePluginAndSave("draft-in-the-loop")`);

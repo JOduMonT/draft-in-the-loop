@@ -3,7 +3,7 @@
 // Talks only to an AI program installed on this computer (Claude Code, Codex, Gemini CLI or OpenCode), with its own sign-in,
 // or to a model that runs on this computer in Ollama, LM Studio or llama.cpp.
 // It gets no tools and no MCP servers here, so note text can never make it act.
-const { Plugin, Notice, PluginSettingTab, Setting, ItemView, MarkdownView, Modal, setIcon, editorInfoField, requestUrl } = require("obsidian");
+const { Plugin, Notice, PluginSettingTab, Setting, FileSystemAdapter, ItemView, MarkdownView, Modal, setIcon, editorInfoField, requestUrl } = require("obsidian");
 const { StateField, StateEffect, Prec } = require("@codemirror/state");
 const { EditorView, Decoration, WidgetType, keymap, ViewPlugin } = require("@codemirror/view");
 const { isolateHistory } = require("@codemirror/commands");
@@ -911,7 +911,7 @@ class ReviewView extends ItemView {
     if (result.lost) el.createDiv({ cls: "draft-review-small", text: lostText(result.lost) });
 
     // Apply all takes every change that is still open, one Ctrl+Z each, except those with a number to check.
-    this.open = [];
+    this.pending = [];
     this.allButton = el.createEl("button", { cls: "mod-cta draft-review-all" });
     this.allNote = el.createDiv({ cls: "draft-review-small" });
     this.allButton.addEventListener("click", () => void this.applyAll());
@@ -979,32 +979,32 @@ class ReviewView extends ItemView {
       apply: async () => {
         const problem = await this.apply(item, review);
         if (problem) { note.setText(problem); return false; }
-        this.close(entry);
+        this.drop(entry);
         card.empty();
         card.addClass("is-done");
         card.setText("Applied. Ctrl+Z in the note undoes it.");
         return true;
       },
     };
-    this.open.push(entry);
+    this.pending.push(entry);
     buttons.createEl("button", { cls: "mod-cta", text: "Apply" }).addEventListener("click", async () => { await entry.apply(); this.allNote.setText(""); });
-    buttons.createEl("button", { text: "Skip" }).addEventListener("click", () => { this.close(entry); card.remove(); });
+    buttons.createEl("button", { text: "Skip" }).addEventListener("click", () => { this.drop(entry); card.remove(); });
     if (item.proposed) this.copyButton(buttons, item.proposed);
     return card;
   }
 
-  close(entry) { this.open = this.open.filter((e) => e !== entry); this.refresh(); }
+  drop(entry) { this.pending = this.pending.filter((e) => e !== entry); this.refresh(); }
 
   refresh() {
-    const n = this.open.length;
+    const n = this.pending.length;
     this.allButton.toggle(n > 1);
     this.allButton.setText(`Apply all (${n})`);
   }
 
   async applyAll() {
     let applied = 0;
-    for (const entry of this.open.filter((e) => !e.check)) if (await entry.apply()) applied++;
-    const left = this.open.length;
+    for (const entry of this.pending.filter((e) => !e.check)) if (await entry.apply()) applied++;
+    const left = this.pending.length;
     this.allNote.setText(`Applied ${applied}.${left ? ` ${left} left for you to check one by one.` : ""} Ctrl+Z in the note undoes one at a time.`);
   }
 
@@ -1083,123 +1083,170 @@ class ReviewView extends ItemView {
 
 // ---------- Settings page ----------
 
+// Obsidian draws the page from these rows and lists them in its settings search.
+// A choice that changes other rows calls update(), which builds the rows again.
 class DraftSettings extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
 
-  display() { this.draw(); }
-
-  // Also runs when a choice changes other rows.
-  draw() {
-    const { containerEl: el, plugin } = this;
+  getSettingDefinitions() {
+    const { plugin } = this;
     const s = plugin.settings;
-    el.empty();
-
     const program = PROGRAMS[s.provider];
+    const rows = [];
 
-    new Setting(el).setName("AI program").setDesc(program.local
-      ? `${program.name} must be running, with a model downloaded. Your text goes to ${sentTo(s)}${onThisComputer(s.addresses[s.provider]) ? ", and no further" : ""}. No account is needed.`
-      : `Must be installed and signed in on this computer. Your text goes to ${sentTo(s)}.${program.note || ""}`)
-      .addDropdown((c) => c.addOptions(Object.fromEntries(Object.entries(PROGRAMS).map(([id, p]) => [id, p.name]))).setValue(s.provider)
-        .onChange(async (id) => { s.provider = id; await plugin.save(); this.draw(); }));
+    rows.push({
+      name: "AI program",
+      desc: program.local
+        ? `${program.name} must be running, with a model downloaded. Your text goes to ${sentTo(s)}${onThisComputer(s.addresses[s.provider]) ? ", and no further" : ""}. No account is needed.`
+        : `Must be installed and signed in on this computer. Your text goes to ${sentTo(s)}.${program.note || ""}`,
+      render: (row) => {
+        row.addDropdown((c) => c.addOptions(Object.fromEntries(Object.entries(PROGRAMS).map(([id, p]) => [id, p.name]))).setValue(s.provider)
+          .onChange(async (id) => { s.provider = id; await plugin.save(); this.update(); }));
+      },
+    });
 
-    new Setting(el).setName("Suggestions").setDesc("The same switch as the pencil at the bottom right.")
-      .addToggle((c) => c.setValue(s.enabled).onChange((on) => plugin.toggle(on)));
+    rows.push({
+      name: "Suggestions",
+      desc: "The same switch as the pencil at the bottom right.",
+      render: (row) => { row.addToggle((c) => c.setValue(s.enabled).onChange((on) => plugin.toggle(on))); },
+    });
 
-    this.number(el, "Pause before a suggestion", "In milliseconds: 1000 is one second. A longer pause asks less often and uses less of your plan.", "delayMs", DELAY);
+    rows.push(this.number("Pause before a suggestion", "In milliseconds: 1000 is one second. A longer pause asks less often and uses less of your plan.", "delayMs", DELAY));
 
-    const folders = new Setting(el).setName("Folders").setClass("draft-in-the-loop-wide")
-      .setDesc(`Suggestions appear only here. One folder per line, subfolders included. Use / for the whole vault. Empty means nowhere. The text around your cursor in these folders is sent to ${sentTo(s)}.`);
-    const note = folders.descEl.createDiv({ cls: "draft-in-the-loop-note" });
-    const report = () => {
-      const missing = s.folders.filter((f) => f !== "/" && !this.app.vault.getAllLoadedFiles().some((x) => x.children && x.path.toLowerCase() === f.slice(0, -1).toLowerCase()));
-      const count = this.app.vault.getMarkdownFiles().filter((f) => inFolders(f.path, s.folders)).length;
-      note.toggleClass("mod-warning", missing.length > 0);
-      note.setText(!s.folders.length ? "No folder yet, so no suggestions." : missing.length ? `Folder not found: ${missing.map((f) => f.slice(0, -1)).join(", ")}` : `Active in ${count} note${count === 1 ? "" : "s"}.`);
-    };
-    folders.addTextArea((c) => c.setPlaceholder("Notes/Inbox").setValue(s.folders.map((f) => f === "/" ? f : f.slice(0, -1)).join("\n"))
-      .onChange(async (text) => { s.folders = parseFolders(text); report(); plugin.showStatus(); await plugin.save(); }));
-    report();
+    rows.push({
+      name: "Folders",
+      desc: `Suggestions appear only here. One folder per line, subfolders included. Use / for the whole vault. Empty means nowhere. The text around your cursor in these folders is sent to ${sentTo(s)}.`,
+      render: (row) => {
+        row.setClass("draft-in-the-loop-wide");
+        const note = row.descEl.createDiv({ cls: "draft-in-the-loop-note" });
+        const report = () => {
+          const missing = s.folders.filter((f) => f !== "/" && !this.hasFolder(f.slice(0, -1)));
+          const count = this.app.vault.getMarkdownFiles().filter((f) => inFolders(f.path, s.folders)).length;
+          note.toggleClass("mod-warning", missing.length > 0);
+          note.setText(!s.folders.length ? "No folder yet, so no suggestions." : missing.length ? `Folder not found: ${missing.map((f) => f.slice(0, -1)).join(", ")}` : `Active in ${count} note${count === 1 ? "" : "s"}.`);
+        };
+        row.addTextArea((c) => c.setPlaceholder("Notes/Inbox").setValue(s.folders.map((f) => f === "/" ? f : f.slice(0, -1)).join("\n"))
+          .onChange(async (text) => { s.folders = parseFolders(text); report(); plugin.showStatus(); await plugin.save(); }));
+        report();
+      },
+    });
 
     if (s.provider === "claude") {
-      new Setting(el).setName("Speed or quality").setDesc("For suggestions. Reviews use Sonnet.")
-        .addDropdown((c) => c.addOptions(MODELS).setValue(s.models.claude).onChange(async (v) => { s.models.claude = v; await plugin.save(); }));
+      rows.push({
+        name: "Speed or quality",
+        desc: "For suggestions. Reviews use Sonnet.",
+        render: (row) => { row.addDropdown((c) => c.addOptions(MODELS).setValue(s.models.claude).onChange(async (v) => { s.models.claude = v; await plugin.save(); })); },
+      });
     } else if (program.local) {
-      const model = this.path(el, "Model", program.oneModel ? "Leave empty for the model that llama-server runs. Needed only when it offers several." : `Needed: a model you downloaded, as "${program.list}" lists it. A small one is quicker for suggestions.`,
+      const model = this.path("Model", program.oneModel ? "Leave empty for the model that llama-server runs. Needed only when it offers several." : `Needed: a model you downloaded, as "${program.list}" lists it. A small one is quicker for suggestions.`,
         s.models, s.provider, (text) => parseModel(text, s.provider), "This is not a model name.", true);
-      const found = model.descEl.createDiv({ cls: "draft-in-the-loop-note", text: `Asking ${program.name} for its models...` });
-      localModels(s.addresses[s.provider]).then(
-        (ids) => found.setText(ids.length ? `Available: ${ids.join(", ")}` : "No model downloaded yet."),
-        () => { found.addClass("mod-warning"); found.setText(`${program.name} is not answering at ${s.addresses[s.provider]}.`); });
+      const draw = model.render;
+      model.render = (row) => {
+        draw(row);
+        const found = row.descEl.createDiv({ cls: "draft-in-the-loop-note", text: `Asking ${program.name} for its models...` });
+        localModels(s.addresses[s.provider]).then(
+          (ids) => found.setText(ids.length ? `Available: ${ids.join(", ")}` : "No model downloaded yet."),
+          () => { found.addClass("mod-warning"); found.setText(`${program.name} is not answering at ${s.addresses[s.provider]}.`); });
+      };
+      rows.push(model);
     } else {
-      this.path(el, "Model", s.provider === "opencode" ? "Needed: the company and the model, as \"opencode models\" lists them. Your text goes to that company." : `A fast model suits suggestions. Leave empty for ${program.name}'s own choice.`,
-        s.models, s.provider, (text) => parseModel(text, s.provider), s.provider === "opencode" ? "Use the form company/model." : "This is not a model name.", true);
+      rows.push(this.path("Model", s.provider === "opencode" ? "Needed: the company and the model, as \"opencode models\" lists them. Your text goes to that company." : `A fast model suits suggestions. Leave empty for ${program.name}'s own choice.`,
+        s.models, s.provider, (text) => parseModel(text, s.provider), s.provider === "opencode" ? "Use the form company/model." : "This is not a model name.", true));
     }
 
-    this.number(el, "Longest suggestion", "In words.", "maxWords", WORDS);
+    rows.push(this.number("Longest suggestion", "In words.", "maxWords", WORDS));
 
-    new Setting(el).setName("Writing style").setClass("draft-in-the-loop-wide")
-      .setDesc("For suggestions and reviews, in your own words. This is an instruction: the AI usually follows it. The instruction never to invent personal facts always stays on.")
-      .addTextArea((c) => c.setPlaceholder("Match the text").setValue(s.style).onChange(async (text) => { s.style = text.trim(); await plugin.save(); }));
+    rows.push({
+      name: "Writing style",
+      desc: "For suggestions and reviews, in your own words. This is an instruction: the AI usually follows it. The instruction never to invent personal facts always stays on.",
+      render: (row) => {
+        row.setClass("draft-in-the-loop-wide");
+        row.addTextArea((c) => c.setPlaceholder("Match the text").setValue(s.style).onChange(async (text) => { s.style = text.trim(); await plugin.save(); }));
+      },
+    });
 
-    new Setting(el).setName("Review and prompt library")
-      .setDesc("Reviews the open note, in any folder, only when you press Review.")
-      .addButton((c) => c.setButtonText("Open the panel").onClick(() => { this.app.setting.close(); plugin.openReview(); }));
+    rows.push({
+      name: "Review and prompt library",
+      desc: "Reviews the open note, in any folder, only when you press Review.",
+      render: (row) => { row.addButton((c) => c.setButtonText("Open the panel").onClick(() => void plugin.openReview())); },
+    });
 
-    this.path(el, "Prompt library file", "In this vault. A new path starts a new library: move the old file there first to keep your prompts.", s, "library", parseLibrary, "Use a path inside the vault that ends in .sqlite.");
+    rows.push(this.path("Prompt library file", "In this vault. A new path starts a new library: move the old file there first to keep your prompts.", s, "library", parseLibrary, "Use a path inside the vault that ends in .sqlite."));
     if (program.local) {
-      this.path(el, `Address of ${program.name}`, `Leave it as it is, unless you changed it in ${program.name}. Another computer's address sends your text there.`,
-        s.addresses, s.provider, parseAddress, `Use an address such as ${DEFAULTS.addresses[s.provider]}.`, true);
-      return;
+      rows.push(this.path(`Address of ${program.name}`, `Leave it as it is, unless you changed it in ${program.name}. Another computer's address sends your text there.`,
+        s.addresses, s.provider, parseAddress, `Use an address such as ${DEFAULTS.addresses[s.provider]}.`, true));
+    } else {
+      rows.push(this.path(`Path of ${program.name}`, `Leave empty to find it by itself. Otherwise the full path, for example the one that "${process.platform === "win32" ? "where" : "which"} ${program.command}" shows.`, s.programs, s.provider,
+        (text) => { const file = text.trim().replace(/^"|"$/g, ""); return !file || findProgram(program.command, file) ? file : null; }, "There is no such program on this computer."));
     }
-    this.path(el, `Path of ${program.name}`, `Leave empty to find it by itself. Otherwise the full path, for example the one that "${process.platform === "win32" ? "where" : "which"} ${program.command}" shows.`, s.programs, s.provider,
-      (text) => { const file = text.trim().replace(/^"|"$/g, ""); return !file || findProgram(program.command, file) ? file : null; }, "There is no such program on this computer.");
+    return rows;
+  }
+
+  // Folders match in any case, as they do for suggestions.
+  hasFolder(folder) {
+    const { vault } = this.app;
+    if (vault.getFolderByPath(folder)) return true;
+    const lower = folder.toLowerCase();
+    return vault.getAllFolders().some((x) => x.path.toLowerCase() === lower);
   }
 
   // Saves only a path that passes the check, once the field loses the focus.
-  path(el, name, desc, place, key, parse, problem, again = false) {
+  path(name, desc, place, key, parse, problem, again = false) {
     const { plugin } = this;
-    const setting = new Setting(el).setName(name).setDesc(desc).setClass("draft-in-the-loop-wide");
-    const note = setting.descEl.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
-    setting.addText((c) => {
-      c.setValue(place[key]).inputEl.addEventListener("change", () => {
-        const value = parse(c.getValue());
-        note.setText(value === null ? problem : "");
-        if (value === null) return;
-        place[key] = value;
-        void plugin.save();
-        if (again) this.draw(); // other rows say where the text goes
-      });
-    });
-    return setting;
+    return {
+      name, desc,
+      render: (row) => {
+        row.setClass("draft-in-the-loop-wide");
+        const note = row.descEl.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
+        row.addText((c) => {
+          c.setValue(place[key]).inputEl.addEventListener("change", () => {
+            const value = parse(c.getValue());
+            note.setText(value === null ? problem : "");
+            if (value === null) return;
+            place[key] = value;
+            void plugin.save();
+            if (again) this.update(); // other rows say where the text goes
+          });
+        });
+      },
+    };
   }
 
   // Saves only a number within the limits, and says so when it is not.
-  number(el, name, desc, key, limits) {
+  number(name, desc, key, limits) {
     const { plugin } = this;
-    const setting = new Setting(el).setName(name).setDesc(desc);
-    const note = setting.descEl.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
-    setting.addText((c) => {
-      c.inputEl.type = "number";
-      Object.assign(c.inputEl, { min: limits.min, max: limits.max });
-      c.setValue(String(plugin.settings[key])).onChange(async (text) => {
-        const n = parseNumber(text, limits);
-        note.setText(n === null ? `Use a whole number from ${limits.min} to ${limits.max}. Still using ${plugin.settings[key]}.` : "");
-        if (n === null) return;
-        plugin.settings[key] = n;
-        await plugin.save();
-      });
-    });
+    return {
+      name, desc,
+      render: (row) => {
+        const note = row.descEl.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
+        row.addText((c) => {
+          c.inputEl.type = "number";
+          Object.assign(c.inputEl, { min: limits.min, max: limits.max });
+          c.setValue(String(plugin.settings[key])).onChange(async (text) => {
+            const n = parseNumber(text, limits);
+            note.setText(n === null ? `Use a whole number from ${limits.min} to ${limits.max}. Still using ${plugin.settings[key]}.` : "");
+            if (n === null) return;
+            plugin.settings[key] = n;
+            await plugin.save();
+          });
+        });
+      },
+    };
   }
 }
 
 module.exports = class DraftInTheLoop extends Plugin {
   async onload() {
+    // The programs and the prompt library need the vault as a folder on this computer.
+    const { adapter } = this.app.vault;
+    if (!(adapter instanceof FileSystemAdapter)) { new Notice("Draft in the Loop needs a vault that is a folder on this computer."); return; }
+    const base = adapter.getBasePath();
     this.settings = readSettings(await this.loadData());
     // Each vault has its own folder for the program, one for suggestions and one for reviews.
-    const vault = crypto.createHash("sha256").update(this.app.vault.adapter.getBasePath()).digest("hex").slice(0, 12);
+    const vault = crypto.createHash("sha256").update(base).digest("hex").slice(0, 12);
     this.writer = new Assistant(() => ({ ...autocompleteConfig(this.settings), folder: `${vault}-write` }));
     this.reviewer = new Assistant(() => ({ ...reviewConfig(this.settings), folder: `${vault}-review` }));
-    this.library = new Library(() => path.join(this.app.vault.adapter.getBasePath(), this.settings.library));
+    this.library = new Library(() => path.join(base, this.settings.library));
     this.waiting = null;
 
     this.status = this.addStatusBarItem();
@@ -1237,13 +1284,13 @@ module.exports = class DraftInTheLoop extends Plugin {
     ]);
   }
 
-  onunload() { this.writer.stop(); this.reviewer.stop(); }
+  onunload() { this.writer?.stop(); this.reviewer?.stop(); }
 
   async openReview() {
     const { workspace } = this.app;
     let leaf = workspace.getLeavesOfType(REVIEW_VIEW)[0];
     if (!leaf) {
-      leaf = workspace.getRightLeaf(false);
+      leaf = workspace.getRightLeaf(false) ?? workspace.getLeaf("split"); // the right side can be missing
       await leaf.setViewState({ type: REVIEW_VIEW, active: true });
     }
     await workspace.revealLeaf(leaf);
