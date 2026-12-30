@@ -125,6 +125,8 @@ Some things are enforced by the plugin's code. Others are instructions: text tha
 
 So read each change before you accept it. You are the author.
 
+Found a way around one of these? Please [report it privately](SECURITY.md).
+
 ## Your account
 
 The plugin starts your own, unmodified copy of the program on your computer. It offers no sign-in of its own. Whether you may use your account this way is between you and the company, so check its terms. Anthropic's pages do not clearly say whether a plugin like this may be used with a Claude plan, so read [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance).
