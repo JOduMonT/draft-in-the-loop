@@ -3,7 +3,7 @@
 // Talks only to an AI program installed on this computer (Claude Code, Codex, Gemini CLI or OpenCode), with its own sign-in,
 // or to a model that runs on this computer in Ollama, LM Studio or llama.cpp.
 // It gets no tools and no MCP servers here, so note text can never make it act.
-const { Plugin, Notice, PluginSettingTab, Setting, FileSystemAdapter, ItemView, MarkdownView, Modal, setIcon, editorInfoField, requestUrl } = require("obsidian");
+const { Plugin, Notice, PluginSettingTab, Setting, FileSystemAdapter, ItemView, MarkdownView, Modal, EditorSuggest, setIcon, editorInfoField, requestUrl } = require("obsidian");
 const { StateField, StateEffect, Prec } = require("@codemirror/state");
 const { EditorView, Decoration, WidgetType, keymap, ViewPlugin } = require("@codemirror/view");
 const { isolateHistory } = require("@codemirror/commands");
@@ -23,7 +23,7 @@ const DEFAULTS = {
   addresses: { ollama: "http://localhost:11434", lmstudio: "http://localhost:1234", llamacpp: "http://127.0.0.1:9931" }, // where the local model answers
   maxWords: 15,
   style: "",                 // empty: match the text
-  library: "Draft in the Loop/prompts.sqlite", // in the vault, so it survives a removal of the plugin
+  library: "Draft in the Loop/prompts", // a vault folder, one note per prompt, so it survives a removal of the plugin
   beforeChars: 1500,         // text sent from before the cursor
   afterChars: 300,           // text sent from after the cursor
 };
@@ -91,15 +91,17 @@ const programConfig = (s) => ({ provider: s.provider, model: s.models[s.provider
 const autocompleteConfig = (s) => ({ ...programConfig(s), effort: "low", system: systemPrompt(s), timeoutMs: PROGRAMS[s.provider].local ? LOCAL_TIMEOUT_MS : TIMEOUT_MS });
 const reviewConfig = (s) => ({ ...programConfig(s), ...(s.provider === "claude" ? { model: "sonnet" } : {}), effort: "medium", system: reviewPrompt(s), timeoutMs: REVIEW_TIMEOUT_MS, schema: REVIEW_SCHEMA });
 
-// The library starts with these. After that, the SQLite file is the only source.
+// The library starts with these: name, what the AI should do, and the word that runs it from a note (@review).
+// After that, the notes in the library folder are the only source.
 const READY_PROMPTS = [
-  ["Full review", "Review the whole text as a careful editor: structure, clarity, style and flow. Put what helps the reader most first, and skip small matters of taste. If something important is missing, ask for it."],
-  ["Clarity", "Make it easy to understand on the first read. Look for long or tangled sentences, vague words, unexplained terms, and points that come too late. Change nothing that is already clear."],
-  ["Style", "Bring the text closer to the writer's own style. Look for stiff, generic or AI-sounding phrases, filler, clichés and changes of tone. Prefer the writer's own words from elsewhere in the text."],
-  ["Refine", "Give the text its last polish: spelling, grammar, punctuation, rhythm, repeated words, and words that can go. Keep the meaning and the structure. Small changes only."],
-  ["Titles", "Propose 7 titles in ideas and nothing in suggestions. Make them short, honest and specific to this text, and different from each other. In why, say what each one promises the reader."],
-  ["Ghostwriter: ask me questions", "Help the writer get the text out of their head. If there are no ANSWERS yet, only ask questions: up to 5, short and concrete, one thing each, about what is missing or stays vague (a real moment, an example, a reason, what the reader should do). If there are ANSWERS, write from them: add or rewrite passages in suggestions, using only what the writer said."],
+  ["Full review", "Review the whole text as a careful editor: structure, clarity, style and flow. Put what helps the reader most first, and skip small matters of taste. If something important is missing, ask for it.", "review"],
+  ["Clarity", "Make it easy to understand on the first read. Look for long or tangled sentences, vague words, unexplained terms, and points that come too late. Change nothing that is already clear.", "clarity"],
+  ["Style", "Bring the text closer to the writer's own style. Look for stiff, generic or AI-sounding phrases, filler, clichés and changes of tone. Prefer the writer's own words from elsewhere in the text.", "style"],
+  ["Refine", "Give the text its last polish: spelling, grammar, punctuation, rhythm, repeated words, and words that can go. Keep the meaning and the structure. Small changes only.", "refine"],
+  ["Titles", "Propose 7 titles in ideas and nothing in suggestions. Make them short, honest and specific to this text, and different from each other. In why, say what each one promises the reader.", "titles"],
+  ["Ghostwriter, ask me questions", "Help the writer get the text out of their head. If there are no ANSWERS yet, only ask questions: up to 5, short and concrete, one thing each, about what is missing or stays vague (a real moment, an example, a reason, what the reader should do). If there are ANSWERS, write from them: add or rewrite passages in suggestions, using only what the writer said.", "ask"],
 ];
+const OLD_NAMES = { "Ghostwriter: ask me questions": "Ghostwriter, ask me questions" }; // names a file cannot have
 
 // ---------- Settings helpers ----------
 
@@ -118,11 +120,14 @@ function parseNumber(text, { min, max }) {
   return n >= min && n <= max ? n : null;
 }
 
-// A file inside the vault that ends in .sqlite, or null.
+// A folder inside the vault, or null. An old library file "x/prompts.sqlite" becomes the folder "x/prompts" next to it.
 function parseLibrary(text) {
-  const file = String(text ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
-  return /[^/]\.sqlite$/i.test(file) && !/[:*?"<>|]/.test(file) && file.split("/").every((part) => part.trim() && !/^\.+$/.test(part)) ? file : null;
+  const folder = String(text ?? "").trim().replace(/\\/g, "/").replace(/\.sqlite$/i, "").replace(/^\/+|\/+$/g, "");
+  return folder && !/[:*?"<>|]/.test(folder) && folder.split("/").every((part) => part.trim() && !/^\.+$/.test(part)) ? folder : null;
 }
+
+// The word after @ that runs a prompt, or null.
+const parseCommand = (text) => { const c = String(text ?? "").trim().replace(/^@/, "").toLowerCase(); return /^[a-z][a-z0-9_-]{0,30}$/.test(c) ? c : null; };
 
 // The name of a model as a program expects it, "" for its own choice, or null. OpenCode names the company too: company/model.
 function parseModel(text, provider) {
@@ -289,43 +294,92 @@ function readReview(reply, doc, review) {
   };
 }
 
-// ---------- Prompt library: one SQLite file in the vault ----------
+// ---------- Prompt library: one Markdown note per prompt, in a vault folder ----------
+// The note's name is the prompt's name and its text is what the AI should do. A "command" property
+// gives the word that runs it from a note: "command: edit" runs with @edit. Any other property stays as it is.
+// Plain files, so people, OpenBot agents and other tools can read, edit and share them.
+
+const FRONT = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/;
+const BAD_NAME = /[\\/:*?"<>|#^[\]]/;
+
+function readPrompt(text) {
+  const m = FRONT.exec(text);
+  const props = m ? m[1] : "";
+  const command = parseCommand((/^command:[ \t]*["']?([^"'\r\n]*)["']?[ \t]*$/m.exec(props) || [])[1]) || "";
+  return { prompt: text.slice(m ? m[0].length : 0).trim(), command, props };
+}
+
+function writePrompt({ prompt, command }, props = "") {
+  const kept = props.split(/\r?\n/).filter((line) => line.trim() && !/^command:/.test(line));
+  const lines = [...(command ? [`command: ${command}`] : []), ...kept];
+  return (lines.length ? `---\n${lines.join("\n")}\n---\n` : "") + prompt.trim() + "\n";
+}
+
+// A name that works as a file name on every computer, or null.
+const parseName = (text) => { const n = String(text ?? "").trim(); return n && n.length <= 100 && !BAD_NAME.test(n) && !/^\.|\.$/.test(n) ? n : null; };
 
 class Library {
-  constructor(where) { this.where = where; } // where() gives the path, so a change on the settings page counts at once
+  constructor(where) { this.where = where; } // where() gives the folder, so a change on the settings page counts at once
 
-  // Opened for each action and closed again, so other programs can use the file too.
-  use(work) {
-    let sqlite;
-    try { sqlite = require("node:sqlite"); } catch { throw new Error("this Obsidian is too old for it. Install the latest version from obsidian.md, then try again."); }
-    const file = this.where();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const db = new sqlite.DatabaseSync(file, { timeout: 3000 });
+  file(id) { return path.join(this.where(), id); }
+
+  // A missing folder starts with the prompts of an old library file next to it, or with the ready ones.
+  // The folder is never filled again, so removed prompts stay removed.
+  ready() {
+    const folder = this.where();
+    if (fs.existsSync(folder)) return folder;
+    const rows = this.old(folder + ".sqlite") || READY_PROMPTS;
+    fs.mkdirSync(folder, { recursive: true });
+    const taken = new Set();
+    for (const [name, prompt, command] of rows) {
+      let unique = name, n = 2;
+      while (taken.has(unique.toLowerCase())) unique = `${name} ${n++}`;
+      taken.add(unique.toLowerCase());
+      fs.writeFileSync(path.join(folder, unique + ".md"), writePrompt({ prompt, command }));
+    }
+    return folder;
+  }
+
+  // The prompts of the SQLite file that versions up to 1.6 used. The file stays, as a backup.
+  old(file) {
+    if (!exists(file)) return null;
     try {
-      if (!db.prepare("PRAGMA user_version").get().user_version) this.fill(db);
-      return work(db);
-    } finally { db.close(); }
+      const db = new (require("node:sqlite").DatabaseSync)(file, { timeout: 3000 });
+      try {
+        return db.prepare("SELECT name, prompt FROM prompts ORDER BY id").all().map(({ name, prompt }) => {
+          const fixed = OLD_NAMES[name] || name.replace(new RegExp(BAD_NAME.source, "g"), "-").replace(/^\.+|\.+$/g, "").trim().slice(0, 100) || "Prompt";
+          return [fixed, prompt, (READY_PROMPTS.find((r) => r[0] === fixed) || [])[2]];
+        });
+      } finally { db.close(); }
+    } catch { return null; }
   }
 
-  fill(db) {
-    db.exec("BEGIN IMMEDIATE");
-    db.exec("CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, updated_on TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)");
-    const add = db.prepare("INSERT OR IGNORE INTO prompts (name, prompt) VALUES (?, ?)");
-    for (const row of READY_PROMPTS) add.run(...row);
-    db.exec("PRAGMA user_version = 1; COMMIT");
+  all() {
+    const folder = this.ready();
+    return fs.readdirSync(folder).filter((f) => /\.md$/i.test(f) && exists(path.join(folder, f)))
+      .map((id) => ({ id, name: id.slice(0, -3), ...readPrompt(fs.readFileSync(path.join(folder, id), "utf8")) }))
+      .filter((p) => p.prompt)
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  all() { return this.use((db) => db.prepare("SELECT id, name, prompt FROM prompts ORDER BY id").all()); }
-
-  save({ id, name, prompt }) {
-    return this.use((db) => {
-      if (!id) return Number(db.prepare("INSERT INTO prompts (name, prompt) VALUES (?, ?)").run(name, prompt).lastInsertRowid);
-      db.prepare("UPDATE prompts SET name = ?, prompt = ?, updated_on = CURRENT_TIMESTAMP WHERE id = ?").run(name, prompt, id);
-      return id;
-    });
+  // Gives the id, which is the file name. A new name renames the note.
+  save({ id, name, prompt, command = "" }) {
+    const folder = this.ready();
+    const clean = parseName(name);
+    if (!clean) throw new Error("A name cannot be empty, start or end with a dot, or hold any of \\ / : * ? \" < > | # ^ [ ]");
+    const next = clean + ".md";
+    const others = fs.readdirSync(folder).filter((f) => f.toLowerCase() !== String(id).toLowerCase());
+    if (others.some((f) => f.toLowerCase() === next.toLowerCase())) throw new Error("Another prompt already has this name.");
+    let props = "";
+    if (id && exists(this.file(id))) {
+      props = readPrompt(fs.readFileSync(this.file(id), "utf8")).props;
+      if (id !== next) fs.renameSync(this.file(id), this.file(next)); // also changes only the case of a name
+    }
+    fs.writeFileSync(this.file(next), writePrompt({ prompt, command }, props));
+    return next;
   }
 
-  remove(id) { this.use((db) => db.prepare("DELETE FROM prompts WHERE id = ?").run(id)); }
+  remove(id) { if (exists(this.file(id))) fs.unlinkSync(this.file(id)); }
 }
 
 // ---------- The AI program, kept running so that answers are quick ----------
@@ -754,6 +808,43 @@ function dismiss(view) {
   return true;
 }
 
+// ---------- Commands in a note: @edit runs the prompt whose command is "edit" ----------
+
+// What is being typed after an @ at the cursor, or null. Not in an e-mail address, the properties or code.
+function commandAt(line, ch) {
+  const m = /(?:^|[\s([])@([a-z][a-z0-9_-]*)?$/i.exec(line.slice(0, ch));
+  return m ? { start: ch - (m[1] || "").length - 1, query: (m[1] || "").toLowerCase() } : null;
+}
+
+class CommandSuggest extends EditorSuggest {
+  constructor(app, plugin) { super(app); this.plugin = plugin; }
+
+  onTrigger(cursor, editor) {
+    const at = commandAt(editor.getLine(cursor.line), cursor.ch);
+    if (!at) return null;
+    const doc = editor.getValue(), offset = editor.posToOffset(cursor);
+    if (offset < bodyStart(doc) || (/^---\r?\n/.test(doc) && !bodyStart(doc))) return null;
+    const fences = doc.slice(0, offset).match(/^[ \t>]*(```|~~~)/gm);
+    if (fences && fences.length % 2) return null;
+    return { start: { line: cursor.line, ch: at.start }, end: cursor, query: at.query };
+  }
+
+  getSuggestions({ query }) {
+    try { return this.plugin.library.all().filter((p) => p.command && p.command.startsWith(query)); } catch { return []; }
+  }
+
+  renderSuggestion(p, el) {
+    el.createDiv({ text: `@${p.command}` });
+    el.createEl("small", { cls: "draft-review-small", text: p.name });
+  }
+
+  selectSuggestion(p) {
+    const { editor, start, end } = this.context;
+    editor.replaceRange("", start, end); // the command is not part of the text
+    void this.plugin.runPrompt(p.id);
+  }
+}
+
 // ---------- Review panel ----------
 
 const REVIEW_VIEW = "draft-in-the-loop-review";
@@ -763,15 +854,18 @@ class PromptModal extends Modal {
 
   onOpen() {
     const { contentEl: el } = this;
-    const value = { id: this.item && this.item.id, name: this.item ? this.item.name : "", prompt: this.item ? this.item.prompt : "" };
+    const { id, name = "", prompt = "", command = "" } = this.item || {};
+    const value = { id, name, prompt, command };
     this.titleEl.setText(this.item ? "Edit prompt" : "New prompt");
     new Setting(el).setName("Name").addText((c) => c.setValue(value.name).onChange((v) => { value.name = v.trim(); }));
     new Setting(el).setName("What should the AI do?").setClass("draft-in-the-loop-prompt")
       .addTextArea((c) => c.setValue(value.prompt).onChange((v) => { value.prompt = v.trim(); }));
+    new Setting(el).setName("Command").setDesc("Optional. Type @ and this word in a note to run the prompt, for example @edit.")
+      .addText((c) => c.setPlaceholder("edit").setValue(value.command).onChange((v) => { value.command = v.trim(); }));
     const problem = el.createDiv({ cls: "draft-in-the-loop-note mod-warning" });
     const attempt = (work) => {
-      try { const id = work(); this.close(); this.done(id); }
-      catch (e) { problem.setText(/UNIQUE/.test(e.message) ? "Another prompt already has this name." : e.message); }
+      try { const saved = work(); this.close(); this.done(saved); }
+      catch (e) { problem.setText(e.message); }
     };
     const buttons = new Setting(el);
     if (this.item) {
@@ -784,7 +878,8 @@ class PromptModal extends Modal {
     }
     buttons.addButton((c) => c.setButtonText("Save").setCta().onClick(() => {
       if (!value.name || !value.prompt) return problem.setText("Fill in both the name and the text.");
-      attempt(() => this.library.save(value));
+      if (value.command && !parseCommand(value.command)) return problem.setText("A command is one word of letters, digits, - or _, starting with a letter.");
+      attempt(() => this.library.save({ ...value, command: parseCommand(value.command) || "" }));
     }));
   }
 
@@ -835,7 +930,7 @@ class ReviewView extends ItemView {
       this.prompts = READY_PROMPTS.map(([name, prompt], i) => ({ id: -1 - i, name, prompt }));
       this.message(`The prompt library could not be opened, so these are the ready-made prompts: ${e.message}`);
     }
-    for (const p of this.prompts) this.select.createEl("option", { value: String(p.id), text: p.name });
+    for (const p of this.prompts) this.select.createEl("option", { value: String(p.id), text: p.command ? `${p.name} (@${p.command})` : p.name });
     if (this.prompts.some((p) => p.id === selected)) this.select.value = String(selected);
   }
 
@@ -1171,7 +1266,7 @@ class DraftSettings extends PluginSettingTab {
       render: (row) => { row.addButton((c) => c.setButtonText("Open the panel").onClick(() => void plugin.openReview())); },
     });
 
-    rows.push(this.path("Prompt library file", "In this vault. A new path starts a new library: move the old file there first to keep your prompts.", s, "library", parseLibrary, "Use a path inside the vault that ends in .sqlite."));
+    rows.push(this.path("Prompt library folder", "In this vault, one note per prompt. A new folder starts with the ready-made prompts: move your notes there to keep them.", s, "library", parseLibrary, "Use a folder inside this vault."));
     if (program.local) {
       rows.push(this.path(`Address of ${program.name}`, `Leave it as it is, unless you changed it in ${program.name}. Another computer's address sends your text there.`,
         s.addresses, s.provider, parseAddress, `Use an address such as ${DEFAULTS.addresses[s.provider]}.`, true));
@@ -1258,6 +1353,7 @@ module.exports = class DraftInTheLoop extends Plugin {
     this.registerView(REVIEW_VIEW, (leaf) => new ReviewView(leaf, this));
     this.addRibbonIcon("message-square-text", "Review this note", () => this.openReview());
     this.addCommand({ id: "review", name: "Review this note", callback: () => this.openReview() });
+    this.registerEditorSuggest(new CommandSuggest(this.app, this));
 
     this.addSettingTab(new DraftSettings(this.app, this));
 
@@ -1294,6 +1390,15 @@ module.exports = class DraftInTheLoop extends Plugin {
       await leaf.setViewState({ type: REVIEW_VIEW, active: true });
     }
     await workspace.revealLeaf(leaf);
+  }
+
+  // Runs one prompt of the library on the note in front, from its @command.
+  async runPrompt(id) {
+    await this.openReview();
+    const view = this.app.workspace.getLeavesOfType(REVIEW_VIEW)[0]?.view;
+    if (!(view instanceof ReviewView)) return;
+    view.loadPrompts(id);
+    if (view.select.value === id && !view.running) await view.review();
   }
 
   save() {
@@ -1349,4 +1454,4 @@ module.exports = class DraftInTheLoop extends Plugin {
   }
 };
 
-module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, ideaPrompt, readReview, Library, READY_PROMPTS };
+module.exports.test = { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, PROGRAMS, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, ideaPrompt, readReview, Library, READY_PROMPTS, parseCommand, parseName, readPrompt, writePrompt, commandAt };

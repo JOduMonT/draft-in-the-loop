@@ -2,7 +2,7 @@
 
 1. Change `version` in `manifest.json` and `package.json`, then run `npm install` to update the lock file.
 2. For the first release, or when `minAppVersion` changed, add a line to `versions.json`: `"<plugin version>": "<minAppVersion>"`.
-3. Run `npm test`, `npm run lint` and, on Windows, `test/run-e2e.ps1`.
+3. Run `npm test`, `npm run lint` and, on Windows, `test/run-e2e.ps1` (the installer's Obsidian, which should match `minAppVersion`) and `test/run-e2e.ps1 -Latest` (the newest update your Obsidian downloaded).
 4. Commit and push to `main`. Wait until the **Check** and **Programs** workflows pass. **Programs** installs the newest Claude Code, Codex, Gemini CLI and OpenCode, so it also fails when one of them changed. GitHub cancels a macOS check when it has no Mac free: run that one again.
 5. Push a tag that is exactly the version, with no "v": `git tag 1.5.1 && git push origin 1.5.1`.
 

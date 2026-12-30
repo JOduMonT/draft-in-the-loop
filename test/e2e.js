@@ -54,7 +54,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await run(`app.setting.close(); await app.plugins.setEnable(true); await app.plugins.enablePluginAndSave("draft-in-the-loop");
     window.P=()=>app.plugins.plugins["draft-in-the-loop"]; `);
   check("no window is in the way", trusted && !(await run(`return document.querySelector(".modal-container")?.innerText`)));
-  check("plugin loads", await run(`return !!P()`), "Obsidian " + (await run(`return navigator.userAgent.match(/obsidian\\/([\\d.]+)/)?.[1]`)));
+  check("plugin loads", await run(`return !!P()`), "Obsidian " + (await run(`try { return require("electron").ipcRenderer.sendSync("version"); } catch { return "?"; }`)) + ", installer " + (await run(`return navigator.userAgent.match(/obsidian\\/([\\d.]+)/)?.[1]`)));
 
   check("a fresh install has no folder, so it sends nothing", (await run(`return P().status.textContent`)) === "✏️ no folder");
   await run(`P().settings.folders=["Notes/Inbox/"]; await P().save(); P().showStatus()`);
@@ -203,7 +203,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await note("Notes/Other/Instruction or guardrail.md", DRAFT);
     await run(`document.querySelector('[aria-label="Review this note"]').click()`);
     await waitFor(`return !!app.workspace.getLeavesOfType("draft-in-the-loop-review")[0]?.view.contentEl.querySelector("select")`);
-    check("the button opens the panel with the six prompts", (await panel(`return [...el.querySelectorAll("option")].map(o=>o.textContent).join("|")`)) === "Full review|Clarity|Style|Refine|Titles|Ghostwriter: ask me questions");
+    check("the button opens the panel with the six prompts", (await panel(`return [...el.querySelectorAll("option")].map(o=>o.textContent).join("|")`)) === "Clarity (@clarity)|Full review (@review)|Ghostwriter, ask me questions (@ask)|Refine (@refine)|Style (@style)|Titles (@titles)");
+    check("the ready prompts are notes in the vault", (await waitFor(`return app.vault.getFiles().filter(f=>f.path.startsWith("Draft in the Loop/prompts/")).length === 6`, 5000)) === true);
     await sleep(300);
     check("it says what will be sent", /Whole note: Instruction or guardrail, \d+ words/.test(await panel(`return el.textContent`)));
 
@@ -319,10 +320,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await run(`await app.plugins.disablePlugin("draft-in-the-loop"); await app.plugins.enablePlugin("draft-in-the-loop")`);
     check("the library survives a restart", (await run(`return P().library.all().length`)) === 7);
     await run(`await P().openReview()`); await sleep(300);
-    await panel(`const s=el.querySelector("select"); s.selectedIndex=6; el.querySelector('[aria-label="Edit this prompt"]').click()`); await sleep(200);
+    await panel(`const s=el.querySelector("select"); s.value="For managers.md"; el.querySelector('[aria-label="Edit this prompt"]').click()`); await sleep(200);
     await run(`${modal} click("Delete")`); const asked = await run(`return P().library.all().length`);
     await run(`${modal} click("Delete for good?")`); await sleep(200);
     check("Delete asks once more, then deletes", asked === 7 && (await run(`return P().library.all().length`)) === 6);
+
+    // @command in a note runs a prompt that is a note in the library folder
+    await run(`await app.vault.create("Draft in the Loop/prompts/Managers.md", ${JSON.stringify("---\ncommand: managers\n---\nRewrite it for managers.\n")})`); await sleep(300);
+    await note("Notes/Other/Command.md", "A guardrail is a lock.\n\n");
+    await review({ summary: "", suggestions: [], ideas: [], questions: [] });
+    await type("Mail me@man and @man");
+    const offered = await waitFor(`return [...document.querySelectorAll(".suggestion-item")].map(x=>x.textContent).join("|")`, 3000);
+    check("@ and the first letters offer the command", /@managers/.test(offered || ""), offered || "nothing offered");
+    await key("Enter", 13); await sleep(300);
+    await done(5000);
+    check("choosing it removes the @word and runs that prompt", (await run(TEXT)) === "A guardrail is a lock.\n\nMail me@man and " && (await run(`return P().reviewer.sent[0]`)).includes("<TASK>Rewrite it for managers.</TASK>"));
+    await type("@zz"); await sleep(300);
+    check("no matching command, no list", !(await run(`return !!document.querySelector(".suggestion-container .suggestion-item")`)));
     await run(`app.workspace.detachLeavesOfType("draft-in-the-loop-review")`); await sleep(200);
     check("the panel closes after a review", (await run(`return app.workspace.getLeavesOfType("draft-in-the-loop-review").length`)) === 0);
   }

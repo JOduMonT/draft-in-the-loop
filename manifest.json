@@ -1,7 +1,7 @@
 {
   "id": "draft-in-the-loop",
   "name": "Draft in the Loop",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "minAppVersion": "1.15.1",
   "description": "Write with grey suggestions as you type, then ask for a review and accept changes one by one. Runs on your own Claude Code, Codex, Gemini CLI or OpenCode, or on a local model in Ollama, LM Studio or llama.cpp.",
   "author": "JOduMonT",

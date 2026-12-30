@@ -2,7 +2,15 @@
 # They come from Claude Code. For another program: $env:PROVIDER = 'codex', and $env:PROGRAM and $env:MODEL if needed.
 # For Ollama, LM Studio or llama.cpp: $env:PROVIDER = 'ollama', 'lmstudio' or 'llamacpp', $env:MODEL, and $env:ADDRESS if it is not the usual one.
 # run-e2e.ps1, or run-e2e.ps1 review, or run-e2e.ps1 -Source <folder with main.js, styles.css and manifest.json>
-param([string[]]$Parts = @('write', 'settings', 'review'), [string]$Source = (Split-Path $PSScriptRoot))
+# Without -Latest, it runs the version inside the installer. With -Latest, the newest update your own Obsidian downloaded
+# (obsidian-<version>.asar in %APPDATA%\obsidian). The "plugin loads" line names the version that ran.
+param([string[]]$Parts = @('write', 'settings', 'review'), [string]$Source = (Split-Path $PSScriptRoot), [switch]$Latest)
+$update = $null
+if ($Latest) {
+  $update = Get-ChildItem "$env:APPDATA\obsidian\obsidian-*.asar" -ErrorAction SilentlyContinue |
+    Sort-Object { [version]($_.BaseName -replace '^obsidian-', '') } | Select-Object -Last 1
+  if (-not $update) { throw "No downloaded Obsidian update in $env:APPDATA\obsidian. Open Obsidian and let it update first." }
+}
 $root = "$env:TEMP\draft-in-the-loop-e2e\run"
 $shots = "$env:TEMP\draft-in-the-loop-e2e\shots"
 $utf8 = New-Object Text.UTF8Encoding $false
@@ -20,6 +28,7 @@ $jobs = foreach ($part in $Parts) {
   Copy-Item "$Source\main.js", "$Source\styles.css", "$Source\manifest.json" $plugin
   $vault = @{ vaults = @{ a1b2c3d4e5f60718 = @{ path = "$root\$part\vault"; open = $true; ts = 1767000000000 } } }
   [IO.File]::WriteAllText("$root\$part\profile\obsidian.json", ($vault | ConvertTo-Json -Depth 5), $utf8)
+  if ($update) { Copy-Item $update.FullName "$root\$part\profile\" }
   Start-Process 'C:\Program Files\Obsidian\Obsidian.exe' -ArgumentList "--user-data-dir=`"$root\$part\profile`"", "--remote-debugging-port=$port" -WindowStyle Minimized
   Start-Process node -ArgumentList "`"$PSScriptRoot\e2e.js`"", $part, $port, "`"$shots`"" -NoNewWindow -PassThru -RedirectStandardOutput "$root\$part.log" -RedirectStandardError "$root\$part.err"
   $port++

@@ -81,9 +81,24 @@ The pencil at the bottom right turns suggestions on and off.
 
 Six prompts are ready: full review, clarity, style, refine, titles, and a ghostwriter that asks you questions and writes from your answers. You can edit them and add your own.
 
+#### Your prompts are notes
+
+Each prompt is a note in `Draft in the Loop/prompts`. The note's name is the prompt's name, and its text is what the AI should do. Edit them in Obsidian like any note, keep them in git, or share one by sending its file. Other tools, such as your own AI agents, can read the same folder.
+
+```markdown
+---
+command: edit
+---
+Arrange my words into a clear first draft. Use only what I wrote.
+```
+
+#### Run a prompt from your note with @
+
+Give a prompt a **command** (in the prompt window, or the `command` property of its note). Then type `@` and the first letters in any note, and pick it from the list: the `@word` is removed and the review of that note starts. The six ready prompts answer to `@review`, `@clarity`, `@style`, `@refine`, `@titles` and `@ask`. An e-mail address such as `me@example.com` never opens the list.
+
 ### Settings
 
-The AI program and its model, pause length, folders, longest suggestion, your writing style in your own words, where the prompt library is stored, and the path of the program if the plugin does not find it. For Ollama, LM Studio and llama.cpp: the address instead of the path. A small, fast model suits suggestions best.
+The AI program and its model, pause length, folders, longest suggestion, your writing style in your own words, the folder of the prompt library, and the path of the program if the plugin does not find it. For Ollama, LM Studio and llama.cpp: the address instead of the path. A small, fast model suits suggestions best.
 
 ## What is sent, and where
 
@@ -108,7 +123,9 @@ Claude Code, Codex and OpenCode are started so that they keep no copy of the con
 
 It never reads your sign-in: the program handles that by itself. An `ANTHROPIC_API_KEY` in your environment is not passed on to Claude Code.
 
-**Inside your vault**, it saves its settings in the plugin folder and your prompts in `Draft in the Loop/prompts.sqlite`. Removing the plugin leaves your prompts there.
+**Inside your vault**, it saves its settings in the plugin folder and your prompts as notes in `Draft in the Loop/prompts`. Removing the plugin leaves your prompts there.
+
+**Coming from 1.6 or older?** Your prompts were in one file, `prompts.sqlite`. The first time the plugin reads your prompts, each prompt becomes a note in a `prompts` folder next to that file, and the file stays as a backup: delete it when you are happy. A name with a character that a file name cannot have, such as `:`, gets a `-` instead.
 
 ## What you can count on
 
