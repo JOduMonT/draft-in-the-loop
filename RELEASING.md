@@ -8,6 +8,12 @@
 
 The **Release** workflow tests again, signs where the files come from, and publishes `main.js`, `manifest.json` and `styles.css`. To check a downloaded file: `gh attestation verify main.js --repo JOduMonT/draft-in-the-loop`.
 
+## Rules on GitHub
+
+- **`main`** can be neither deleted nor force-pushed. Others change it through a pull request that passes **Check** on Ubuntu and Windows. Repository admins may push directly.
+- **Release tags** (those that start with a digit) cannot be moved or deleted, even by an admin. If a release went wrong, publish the next version (for example 1.6.1) instead of reusing the tag.
+- **Actions:** only GitHub's own actions run, each pinned to a full commit. Dependabot proposes updates every week. A workflow that uses a version tag such as `@v7` is refused.
+
 # Submitting to Obsidian's community directory
 
 **Not submitted yet.** The requirements are in [Obsidian's developer docs](https://docs.obsidian.md).
