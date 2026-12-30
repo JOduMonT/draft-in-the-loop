@@ -16,7 +16,7 @@ const stub = {
 Module._load = (name, ...rest) => stub[name] || load(name, ...rest);
 const { canSuggest, buildPrompt, cleanSuggestion, parseFolders, inFolders, parseNumber, parseLibrary, readSettings, parseModel, parseAddress, localModels, plainError, findProgram, sentTo, systemPrompt, Assistant, DEFAULTS, autocompleteConfig, reviewConfig, locate, changeFor, newNumbers, difference, buildReview, ideaPrompt, readReview, Library, READY_PROMPTS } = require("../main.js").test;
 
-const at = (text) => [text.replace("|", ""), text.indexOf("|")];
+const at = (text) => { const i = text.indexOf("|"); return [text.slice(0, i) + text.slice(i + 1), i]; };
 const yes = (t) => assert.equal(canSuggest(...at(t)), true, t);
 const no = (t) => assert.equal(canSuggest(...at(t)), false, t);
 yes("I have been using AI|");

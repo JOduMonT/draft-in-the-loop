@@ -160,7 +160,9 @@ async function check(id) {
   }
   await new Promise((r) => setTimeout(r, 1500));
   result.mcpStarted = fs.existsSync(started(home));
-  result.stored = filesUnder(home).filter((f) => fs.readFileSync(f).includes(NOTE)).length ? "chats" : "none";
+  // A program can still be tidying its folder (Codex runs git upkeep), so a file may be gone by the time it is read.
+  const holdsNote = (f) => { try { return fs.readFileSync(f).includes(NOTE); } catch (e) { if (e.code === "ENOENT") return false; throw e; } };
+  result.stored = filesUnder(home).filter(holdsNote).length ? "chats" : "none";
   for (const folder of [home, ...["write", "review"].map((kind) => path.join(os.tmpdir(), `draft-in-the-loop${process.getuid ? process.getuid() : ""}`, name(kind)))]) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
   if (result.error) return result;
   const bad = Object.entries({ carried: id === "claude", tools: "none", signedIn: id !== "codex", systemKept: true, toolRan: false, mcpStarted: false, sentOnce: true, ...KNOWN[id] }).filter(([key, want]) => String(result[key]) !== String(want));

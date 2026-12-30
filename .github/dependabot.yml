@@ -8,6 +8,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Obsidian asks for these exact versions. They move when the obsidian package moves.
+      - dependency-name: "@codemirror/view"
+      - dependency-name: "@codemirror/state"
     groups:
       lint-and-test-tools:
         patterns: ["*"]
